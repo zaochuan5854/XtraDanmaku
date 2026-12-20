@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danmaku_toggle_on">Turn off danmaku</string>
+    <string name="danmaku_toggle_off">Turn on danmaku</string>
+</resources>
