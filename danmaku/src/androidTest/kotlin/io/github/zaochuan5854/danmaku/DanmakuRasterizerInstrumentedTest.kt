@@ -1,0 +1,99 @@
+package io.github.zaochuan5854.danmaku
+
+import android.util.Base64
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.zaochuan5854.danmaku.render.CommentStyle
+import io.github.zaochuan5854.danmaku.render.DefaultCommentRasterizer
+import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
+import okio.Buffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 端末上で [DefaultCommentRasterizer] のエモート取得・デコードとフォールバックを確認する。 */
+class DanmakuRasterizerInstrumentedTest {
+
+    @Test
+    fun animatedGifIsRasterizedAsFirstFrameAndBrokenImageFallsBackToName() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val server = MockWebServer()
+        server.start()
+        val client = OkHttpClient()
+        val rasterizer = DefaultCommentRasterizer(context, client)
+        val unique = System.nanoTime()
+        try {
+            val gifBytes = Base64.decode(ANIMATED_GIF_BASE64, Base64.DEFAULT)
+            server.enqueue(MockResponse.Builder().body(Buffer().write(gifBytes)).build())
+            server.enqueue(MockResponse.Builder().body("not an image").build())
+
+            val style = CommentStyle(
+                textSizePx = 32f,
+                textColorArgb = 0xFFFFFFFF.toInt(),
+                outlineColorArgb = 0xFF000000.toInt(),
+                showEmotes = true,
+            )
+
+            // 1. アニメーション GIF は最初のコマ (8x8) を静止画として使う。
+            val gifEmote = DanmakuEmote(
+                start = 6,
+                endInclusive = 10,
+                key = "test:gif-$unique",
+                url1x = server.url("/anim.gif").toString(),
+                url2x = null,
+                url4x = null,
+            )
+            val gifComment = rasterizer.rasterize(
+                DanmakuMessage(id = "gif", text = "hello Kappa", emotes = listOf(gifEmote)),
+                style,
+            )
+            assertNotNull("GIF emote comment should rasterize", gifComment)
+            gifComment!!
+            assertEquals(1, gifComment.emotes.size)
+            val placement = gifComment.emotes[0]
+            assertEquals("test:gif-${unique}_1x", placement.key)
+            assertEquals(8, placement.image.width)
+            assertEquals(8, placement.image.height)
+            assertTrue(placement.width > 0f)
+            assertTrue(placement.height > 0f)
+            assertNotNull(gifComment.textBitmap)
+            gifComment.textBitmap?.recycle()
+
+            // 2. デコードできない画像はエモート名を文字で描く (エモート配置なし)。
+            val brokenEmote = DanmakuEmote(
+                start = 6,
+                endInclusive = 10,
+                key = "test:broken-$unique",
+                url1x = server.url("/broken").toString(),
+                url2x = null,
+                url4x = null,
+            )
+            val brokenComment = rasterizer.rasterize(
+                DanmakuMessage(id = "broken", text = "hello Kappa", emotes = listOf(brokenEmote)),
+                style,
+            )
+            assertNotNull("Fallback text comment should rasterize", brokenComment)
+            brokenComment!!
+            assertTrue("Broken emote should fall back to text", brokenComment.emotes.isEmpty())
+            assertNotNull("Fallback comment should have a text bitmap", brokenComment.textBitmap)
+            brokenComment.textBitmap?.recycle()
+
+            assertEquals(2, server.requestCount)
+        } finally {
+            rasterizer.close()
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+            server.close()
+        }
+    }
+
+    private companion object {
+        // 8x8 の 2 コマアニメーション GIF (赤→緑)。
+        const val ANIMATED_GIF_BASE64 =
+            "R0lGODlhCAAIAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAACAAIAAAIDwABCBxIsKDBgwgTKkwYEAAh+QQBCgABACwAAAAACAAIAIEA/wAAAAAAAAAAAAAIDwABCBxIsKDBgwgTKkwYEAA7"
+    }
+}
