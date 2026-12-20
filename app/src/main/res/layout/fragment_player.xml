@@ -26,14 +26,17 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent" />
 
-                <SurfaceView
-                    android:id="@+id/danmakuSurface"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:clickable="false"
-                    android:focusable="false" />
-
             </androidx.media3.ui.AspectRatioFrameLayout>
+
+            <!-- 弾幕。動画の領域 (aspectRatioFrameLayout) ではなくプレーヤー全体に重ね、
+                 全画面時は動画の横の黒い領域にも流す。setZOrderMediaOverlay で動画の上、
+                 アプリのウィンドウ (字幕・コントロール) の下に合成される。 -->
+            <SurfaceView
+                android:id="@+id/danmakuSurface"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clickable="false"
+                android:focusable="false" />
 
             <androidx.media3.ui.SubtitleView
                 android:id="@+id/subtitleView"

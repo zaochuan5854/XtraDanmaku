@@ -10,7 +10,8 @@ Xtra のプレーヤーで、ライブ配信のチャットを動画の上に右
 - **minSdk は 30** (Xtra 全体)。API 30 未満の分岐は追加しない。
 - **描画は OpenGL ES 3 のみ**。元リポジトリの Canvas 版 (`render/canvas/`、`RendererKind`) は持ち込まない。
   Choreographer へのフォールバック (EGL `presentation_time` 拡張が無い端末用のフレームタイミング) は残す。
-- 描画先はプレーヤーの `AspectRatioFrameLayout` の中、動画の `playerSurface` の上に置いた `SurfaceView` 1 枚
+- 描画先はプレーヤー全体 (`PlayerLayout`) に重ねた `SurfaceView` 1 枚。動画の領域 (`AspectRatioFrameLayout`) ではないので、
+  全画面時は動画の横の黒い領域にも流れる
   (`setZOrderMediaOverlay(true)`、透過)。コメントが 0 件の間はレイヤーを隠す
   (`SurfaceView.getSurfaceControl()` + `SurfaceControl.Transaction.setVisibility`)。
 - 文字サイズの設定値は全画面 (動画の高さ = 画面の短辺) のときの大きさ。動画の表示が小さいときは
