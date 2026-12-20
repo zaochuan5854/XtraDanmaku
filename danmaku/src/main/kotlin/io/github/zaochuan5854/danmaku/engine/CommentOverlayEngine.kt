@@ -64,6 +64,8 @@ class CommentOverlayEngine(
     private val rasterizer: CommentRasterizer,
     /** sp → px の換算 (呼び出し側が TypedValue.applyDimension などで用意する)。 */
     private val spToPx: (Float) -> Float,
+    /** 文字サイズの基準の高さ (画面の短辺、px)。ワーカースレッドから呼ぶ。[DanmakuGeometry.textScale]。 */
+    private val referenceHeightPx: () -> Int = { 0 },
     /** フレームタイミング方式 (デバッグ・計測用に切り替え可能)。 */
     private val pacing: FramePacing = FramePacing.PRESENT,
 ) {
@@ -107,7 +109,8 @@ class CommentOverlayEngine(
     private var hasValidSize = false
     /** SurfaceView の論理サイズ (px)。 */
     private var layoutWidthPx = 0
-    private var layoutHeightPx = 0
+    /** ワーカースレッドも文字サイズの倍率のために読む。 */
+    @Volatile private var layoutHeightPx = 0
     /** 配置計算に使う表示領域の高さ H (表面ビューの高さ × 表示範囲 %)。 */
     private var fieldHeightPx = 0
     private var appliedDurationSec = currentSettings.durationSec
@@ -337,7 +340,8 @@ class CommentOverlayEngine(
         if (activeCount >= resolved.maxComments) return
 
         val style = CommentStyle(
-            textSizePx = spToPx(settings.textSizeSp),
+            textSizePx = spToPx(settings.textSizeSp) *
+                DanmakuGeometry.textScale(layoutHeightPx, referenceHeightPx()),
             textColorArgb = settings.textColor or OPAQUE_ALPHA,
             outlineColorArgb = settings.outlineColor or OPAQUE_ALPHA,
             showEmotes = resolved.showEmotes,

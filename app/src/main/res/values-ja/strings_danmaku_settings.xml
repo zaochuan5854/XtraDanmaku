@@ -18,7 +18,7 @@
     <string name="danmaku_settings_duration_title">流れる時間</string>
     <string name="danmaku_settings_duration_summary">%1$d 秒</string>
     <string name="danmaku_settings_text_size_title">文字サイズ</string>
-    <string name="danmaku_settings_text_size_summary">%1$d sp</string>
+    <string name="danmaku_settings_text_size_summary">%1$d sp（全画面時。動画が小さいときは合わせて縮小）</string>
     <string name="danmaku_settings_display_area_title">表示範囲</string>
     <string name="danmaku_settings_display_area_summary">動画の上端から %1$d%% まで</string>
     <string name="danmaku_settings_opacity_title">不透明度</string>

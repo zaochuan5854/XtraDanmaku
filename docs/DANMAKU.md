@@ -13,7 +13,9 @@ Xtra のプレーヤーで、ライブ配信のチャットを動画の上に右
 - 描画先はプレーヤーの `AspectRatioFrameLayout` の中、動画の `playerSurface` の上に置いた `SurfaceView` 1 枚
   (`setZOrderMediaOverlay(true)`、透過)。コメントが 0 件の間はレイヤーを隠す
   (`SurfaceView.getSurfaceControl()` + `SurfaceControl.Transaction.setVisibility`)。
-- コメントの元は Xtra の `ChatViewModel.newMessage`。元リポジトリの IRC クライアント (`:twitch`) は持ち込まない。
+- 文字サイズの設定値は全画面 (動画の高さ = 画面の短辺) のときの大きさ。動画の表示が小さいときは
+  「描画領域の高さ / 画面の短辺」(0.3〜1) を掛けて縮め、縦画面でもほぼ同じ行数が入るようにする。
+- コメントの元は Xtra の `ChatViewModel.danmakuMessages` (チャット欄の `newMessage` とは別。チャット欄の間引きに影響しない)。元リポジトリの IRC クライアント (`:twitch`) は持ち込まない。
 - オーバーレイウィンドウ・前面サービス・通知・アクセシビリティ互換モード・DataStore・benchmark ビルドは持ち込まない。
 - 設定は Xtra の SharedPreferences (`prefs()`) と Preference XML。
 

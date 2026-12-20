@@ -18,7 +18,7 @@
     <string name="danmaku_settings_duration_title">Flowing duration</string>
     <string name="danmaku_settings_duration_summary">%1$d s</string>
     <string name="danmaku_settings_text_size_title">Text size</string>
-    <string name="danmaku_settings_text_size_summary">%1$d sp</string>
+    <string name="danmaku_settings_text_size_summary">%1$d sp (in full screen; scaled down with the video)</string>
     <string name="danmaku_settings_display_area_title">Display area</string>
     <string name="danmaku_settings_display_area_summary">Top %1$d%% of the video</string>
     <string name="danmaku_settings_opacity_title">Opacity</string>

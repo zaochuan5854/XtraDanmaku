@@ -13,7 +13,10 @@ package io.github.zaochuan5854.danmaku
 data class DanmakuSettings(
     /** 流れる時間 (画面を横切る秒数)。[DURATION_RANGE]。 */
     val durationSec: Float = 4f,
-    /** 文字サイズ (sp)。[TEXT_SIZE_RANGE]。 */
+    /**
+     * 文字サイズ (sp)。[TEXT_SIZE_RANGE]。全画面 (動画の高さ = 画面の短辺) のときの大きさで、
+     * 動画の表示が小さいときは高さの比で縮める (縦画面でもほぼ同じ行数が入る)。
+     */
     val textSizeSp: Float = 28f,
     /** 表示範囲。描画領域の上端から何 % まで。[DISPLAY_AREA_RANGE]。 */
     val displayAreaPercent: Int = 100,

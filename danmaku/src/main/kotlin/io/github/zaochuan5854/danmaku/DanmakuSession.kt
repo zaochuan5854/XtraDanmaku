@@ -3,6 +3,8 @@ package io.github.zaochuan5854.danmaku
 import android.graphics.PixelFormat
 import android.util.TypedValue
 import android.view.SurfaceView
+import android.view.View
+import android.view.WindowManager
 import io.github.zaochuan5854.danmaku.engine.CommentOverlayEngine
 import io.github.zaochuan5854.danmaku.render.DefaultCommentRasterizer
 import io.github.zaochuan5854.danmaku.render.gl.GlCommentRenderer
@@ -23,7 +25,7 @@ import okhttp3.OkHttpClient
  * - すべてのメソッドは **メインスレッド** から呼ぶ。[release] 後の呼び出しは何もしない。
  */
 class DanmakuSession(
-    surfaceView: SurfaceView,
+    private val surfaceView: SurfaceView,
     /** エモート画像の取得に使う。アプリの既存のクライアントを渡してよい。 */
     okHttpClient: OkHttpClient,
 ) {
@@ -31,6 +33,13 @@ class DanmakuSession(
     private val resources = surfaceView.resources
     private val displayMetrics = resources.displayMetrics
     private var released = false
+
+    /** 画面の短辺 (px)。文字サイズの基準。メインスレッドで更新し、ワーカースレッドが読む。 */
+    @Volatile private var displayShortSidePx = 0
+    private val windowManager = surfaceView.context.getSystemService(WindowManager::class.java)
+    private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        updateDisplayShortSide()
+    }
 
     private val renderer: GlCommentRenderer
     private val rasterizer: DefaultCommentRasterizer
@@ -44,6 +53,9 @@ class DanmakuSession(
         surfaceView.isFocusableInTouchMode = false
         surfaceView.isLongClickable = false
 
+        updateDisplayShortSide()
+        surfaceView.addOnLayoutChangeListener(layoutListener)
+
         renderer = GlCommentRenderer(surfaceView)
         rasterizer = DefaultCommentRasterizer(appContext, okHttpClient)
         engine = CommentOverlayEngine(
@@ -52,6 +64,7 @@ class DanmakuSession(
             spToPx = { sp ->
                 TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, displayMetrics)
             },
+            referenceHeightPx = { displayShortSidePx },
         )
     }
 
@@ -97,7 +110,15 @@ class DanmakuSession(
     fun release() {
         if (released) return
         released = true
+        surfaceView.removeOnLayoutChangeListener(layoutListener)
         engine.release()
         rasterizer.close()
+    }
+
+    /** 回転や折りたたみ端末の画面切り替えに追従するため、レイアウトのたびに取り直す。 */
+    private fun updateDisplayShortSide() {
+        val bounds = windowManager?.maximumWindowMetrics?.bounds ?: return
+        val shortSide = minOf(bounds.width(), bounds.height())
+        if (shortSide > 0) displayShortSidePx = shortSide
     }
 }
