@@ -30,10 +30,9 @@ import okhttp3.OkHttpClient
  * - 本文が空白だけなら null。
  *
  * スレッド:
- * - **同時に複数回呼ばれない前提** (ラスタライズ用の 1 本のワーカースレッドから順に呼ぶ)。
- *   [Paint]、[Canvas]、レイアウト用のバッファを使い回すため、複数スレッドから同時に
- *   [rasterize] を呼んではならない。
- * - エモートの取得待ちで suspend するが、その間も他スレッドから同時に呼ばれてよいわけではない。
+ * - [loadEmotes] はスレッド安全で、複数のコメントについて並行に呼んでよい。
+ * - [rasterize] は **同時に複数回呼ばれない前提** (ラスタライズ用の 1 本のワーカースレッドから順に呼ぶ)。
+ *   [Paint]、[Canvas]、レイアウト用のバッファを使い回すため、複数スレッドから同時に呼んではならない。
  *
  * @param context `context.cacheDir/danmaku_emotes/` をディスクキャッシュに使う。
  * @param httpClient アプリ全体で共有する OkHttp クライアント。自分では作らない。
@@ -62,12 +61,27 @@ class DefaultCommentRasterizer(
     private val items = ArrayList<LayoutItem>()
     private var itemCount = 0
 
-    override suspend fun rasterize(message: DanmakuMessage, style: CommentStyle): RasterizedComment? {
+    override suspend fun loadEmotes(message: DanmakuMessage, style: CommentStyle): EmoteImages {
+        val textSize = style.textSizePx
+        if (!style.showEmotes || message.emotes.isEmpty() || message.text.isBlank() ||
+            !textSize.isFinite() || textSize <= 0f
+        ) {
+            return EmoteImages.EMPTY
+        }
+        val bitmaps = loadEmoteBitmaps(splitComment(message), textSize * EMOTE_HEIGHT_RATIO)
+        return if (bitmaps.isEmpty()) EmoteImages.EMPTY else EmoteImages(bitmaps)
+    }
+
+    override fun rasterize(
+        message: DanmakuMessage,
+        style: CommentStyle,
+        emotes: EmoteImages,
+    ): RasterizedComment? {
         val textSize = style.textSizePx
         if (message.text.isBlank() || !textSize.isFinite() || textSize <= 0f) return null
 
         try {
-            return rasterizeInternal(message, style)
+            return rasterizeInternal(message, style, emotes.bitmaps)
         } finally {
             resetItems()
             canvas.setBitmap(null)
@@ -79,7 +93,11 @@ class DefaultCommentRasterizer(
         emoteStore.close()
     }
 
-    private suspend fun rasterizeInternal(message: DanmakuMessage, style: CommentStyle): RasterizedComment? {
+    private fun rasterizeInternal(
+        message: DanmakuMessage,
+        style: CommentStyle,
+        emoteBitmaps: Map<String, Bitmap>,
+    ): RasterizedComment? {
         val textSize = style.textSizePx
         val outlineWidth = textSize * OUTLINE_WIDTH_RATIO
         val padding = outlineWidth
@@ -95,11 +113,6 @@ class DefaultCommentRasterizer(
         val lineHeight = maxOf(textHeight, emoteHeight)
 
         val segments = splitComment(message)
-        val emoteBitmaps = if (style.showEmotes) {
-            loadEmoteBitmaps(segments, emoteHeight)
-        } else {
-            emptyMap()
-        }
 
         clearItemCount()
         var totalWidth = 0f

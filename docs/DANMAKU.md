@@ -57,3 +57,48 @@ adb -s 24d12b4c shell am start -n com.github.andreyasadchy.xtra.debug/com.github
 adb -s 24d12b4c exec-out screencap -p > /tmp/x.png
 adb -s 24d12b4c logcat -v time | grep -iE "danmaku|AndroidRuntime"
 ```
+
+## 描画の最適化 (2026-12-21 計画)
+
+統合ブランチは `feature/danmaku-perf` (master から)。下の 3 ブランチはここから切り、ここにマージする。
+レビューとマージ、XIG05 での計測はオーケストレーターが行う。**作業ブランチの担当者は XIG05 を使わない**
+(GL の instrumented test が必要なら、`/home/user/projects/AGENTS.md` の acem エミュレータ `127.0.0.1:5561` を使う)。
+
+### 土台 (オーケストレーターがコミット済み)
+
+- `CommentRasterizer` を 2 段階に分けた。`loadEmotes` (suspend、並行に呼んでよい) と
+  `rasterize(message, style, emotes)` (suspend しない、1 本のワーカーから順に呼ぶ)。
+- `DanmakuSession.prefetchEmotes(emotes)` (空実装)。
+- 計測区間 (`android.os.Trace`): `Danmaku#frame`、`Danmaku#drain`、`Danmaku#rasterize`、`Danmaku#upload`。
+
+### 作業ブランチ
+
+| ブランチ | 内容 | 触ってよい場所 |
+| --- | --- | --- |
+| `feature/danmaku-perf-emotes` | (1) エモート待ちで後続をブロックしない・先読み・ディスクキャッシュの上限 | `DefaultCommentRasterizer` の `loadEmotes` / `loadEmoteBitmaps`、`EmoteImageStore`、`EmoteFetcher`、`EmoteUrls`、`CommentOverlayEngine` の `start` / `processMessage`、`DanmakuSession.prefetchEmotes`、:app の `DanmakuController`、AndroidManifest (権限) |
+| `feature/danmaku-perf-textures` | (2) 長いコメントをアトラスに分割配置 (専用テクスチャの廃止)、(4) 文字テクスチャを RG8 に、(5) ビットマップ・バッファの使い回し、(6) アトラスの統計ログ | `DefaultCommentRasterizer` の描画部分 (`rasterize` 以降)、`CommentRasterizer.kt` の `RasterizedComment`、`render/gl/` |
+| `feature/danmaku-perf-pacing` | (3) 転送のまとめ処理に時間の上限 | `CommentOverlayEngine` の `onCommentReady` / `drainPendingComments` / `onPresentFrame` まわり |
+
+### (1) エモート
+- 画像がメモリかディスクにあるコメントはすぐ描く。通信が要るコメントだけ、そのコメントだけが最大 300ms 待つ
+  (後続のコメントは先に流れる。順番は最大 300ms 入れ替わってよい)。間に合わなければエモート名を文字で描く。
+- 先読み: `prefetchEmotes` はディスクへの保存だけ (デコードしない)。**従量制でない回線のときだけ**
+  (`ConnectivityManager.isActiveNetworkMetered == false`)。同時 4 本、キャッシュにあるものは飛ばす、
+  呼び直し・`release` で前回分を止める。:app は 7TV / BTTV / FFZ のエモート一覧を渡す (Twitch のエモートは一覧が無いので対象外)。
+- ディスクキャッシュは 50MB を上限に古い順 (最終更新時刻) に消す。
+
+### (2)(4)(5)(6) テクスチャ
+- 文字は縁取りと塗りの濃さを 2 チャンネル (RG8) で持ち、色はシェーダで付ける (`fill×fA + outline×sA×(1−fA)`、
+  premultiplied)。文字用とエモート用 (RGBA) でプログラムを分ける。
+- ページ幅を超えるコメントは、ページに入る幅ごとに分けてアトラスに置き、四角形を複数並べる (継ぎ目が見えないこと)。
+- ラスタライズ用のビットマップ、RG8 のバッファ、エモート転送用のビットマップは使い回す。
+- デバッグビルドでは、アトラスのページ数・使用率を定期的に logcat に出す (断片化の計測用)。
+
+### (3) 転送のまとめ処理
+- `drainPendingComments` の 1 回の処理時間を `min(vsync 周期 / 4, 2ms)` までにし、残りは次のフレームへ。
+  少なくとも 1 件は処理する。待っている間に最大同時表示数を超えた分は転送前に捨てる。
+
+### 計測 (オーケストレーター)
+XIG05、全画面・横向き・バランス、コメントの多いチャンネル。土台と統合後で比べる:
+Perfetto の各区間の p95 / 最大、表示に間に合わなかったフレーム数、エモート付きコメントの表示までの時間、
+`dumpsys meminfo` の GL メモリ、30 分間のアトラスのページ数。

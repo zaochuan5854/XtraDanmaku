@@ -47,9 +47,12 @@ class DanmakuRasterizerInstrumentedTest {
                 url2x = null,
                 url4x = null,
             )
+            val gifMessage =
+                DanmakuMessage(id = "gif", text = "hello Kappa", emotes = listOf(gifEmote))
             val gifComment = rasterizer.rasterize(
-                DanmakuMessage(id = "gif", text = "hello Kappa", emotes = listOf(gifEmote)),
+                gifMessage,
                 style,
+                rasterizer.loadEmotes(gifMessage, style),
             )
             assertNotNull("GIF emote comment should rasterize", gifComment)
             gifComment!!
@@ -72,9 +75,12 @@ class DanmakuRasterizerInstrumentedTest {
                 url2x = null,
                 url4x = null,
             )
+            val brokenMessage =
+                DanmakuMessage(id = "broken", text = "hello Kappa", emotes = listOf(brokenEmote))
             val brokenComment = rasterizer.rasterize(
-                DanmakuMessage(id = "broken", text = "hello Kappa", emotes = listOf(brokenEmote)),
+                brokenMessage,
                 style,
+                rasterizer.loadEmotes(brokenMessage, style),
             )
             assertNotNull("Fallback text comment should rasterize", brokenComment)
             brokenComment!!

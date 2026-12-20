@@ -100,6 +100,20 @@ class DanmakuSession(
         engine.setRenderingEnabled(enabled)
     }
 
+    /**
+     * チャンネルのエモート画像を先読みしてディスクキャッシュに入れる (デコードはしない)。
+     *
+     * - 従量制でない回線 (Wi-Fi など) のときだけ取得する。従量制の回線では何もしない。
+     * - 呼ぶたびに前回の先読みを止め、[emotes] で置き換える (チャンネルの切り替えやエモート一覧の更新)。
+     *   空のリストを渡すと止めるだけ。
+     * - 解像度は現在の文字サイズから [io.github.zaochuan5854.danmaku.render.EmoteUrls.selectTarget] で選ぶ。
+     * - キャッシュにあるものは取得しない。同時接続数を絞り、低優先度で取得する。
+     */
+    fun prefetchEmotes(emotes: Collection<DanmakuEmote>) {
+        if (released) return
+        // TODO(feature/danmaku-perf-emotes): 実装する。
+    }
+
     /** 流れているコメントを全部消す (チャンネルの切り替えなど)。 */
     fun clear() {
         if (released) return

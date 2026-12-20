@@ -6,6 +6,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.os.Trace
 import android.util.Log
 import android.view.Choreographer
 import android.view.Display
@@ -93,8 +94,8 @@ class CommentOverlayEngine(
     private var sourceJob: Job? = null
 
     /**
-     * [CommentRasterizer] は同時に呼べない (Paint などを使い回す) 。rasterize はエモート取得で suspend し、
-     * その間に start() で置き換えた新しい供給元が同じワーカーで動き出すことがあるため、排他する。
+     * [CommentRasterizer.rasterize] は同時に呼べない (Paint などを使い回す)。loadEmotes で suspend している間に
+     * start() で置き換えた新しい供給元が同じワーカーで動き出すことがあるため、念のため排他する。
      */
     private val rasterizeMutex = Mutex()
     private var lastLayoutWidth = -1
@@ -347,7 +348,16 @@ class CommentOverlayEngine(
             showEmotes = resolved.showEmotes,
         )
         val comment: RasterizedComment = try {
-            rasterizeMutex.withLock { rasterizer.rasterize(message, style) } ?: return
+            val emotes = rasterizer.loadEmotes(message, style)
+            if (!renderingEnabled || released || generation != activeGeneration.get()) return
+            rasterizeMutex.withLock {
+                Trace.beginSection(TRACE_RASTERIZE)
+                try {
+                    rasterizer.rasterize(message, style, emotes)
+                } finally {
+                    Trace.endSection()
+                }
+            } ?: return
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -596,15 +606,21 @@ class CommentOverlayEngine(
     }
 
     private fun drainPendingComments() {
-        while (pendingComments.isNotEmpty()) {
-            val pending = pendingComments.removeFirst()
-            if (released || !renderingEnabled || pending.generation != activeGeneration.get() ||
-                !hasValidSize
-            ) {
-                recycleTextBitmap(pending.comment)
-                continue
+        if (pendingComments.isEmpty()) return
+        Trace.beginSection(TRACE_DRAIN)
+        try {
+            while (pendingComments.isNotEmpty()) {
+                val pending = pendingComments.removeFirst()
+                if (released || !renderingEnabled || pending.generation != activeGeneration.get() ||
+                    !hasValidSize
+                ) {
+                    recycleTextBitmap(pending.comment)
+                    continue
+                }
+                onCommentReadyNow(pending.generation, pending.comment)
             }
-            onCommentReadyNow(pending.generation, pending.comment)
+        } finally {
+            Trace.endSection()
         }
     }
 
@@ -821,13 +837,18 @@ class CommentOverlayEngine(
         val targetNanos = pendingPresentationTimeNanos
         val dueForThisFrame = pendingDueNanos
         val nowSec = EngineMath.nanosToSeconds(targetNanos)
-        field.evictExpired(nowSec)
-        activeCount = field.activeCount
-        val current = renderer
-        if (current is PresentationTimeRenderer && current.supportsPresentationTime) {
-            current.drawFrameAt(targetNanos)
-        } else {
-            current.drawFrame(targetNanos)
+        Trace.beginSection(TRACE_FRAME)
+        try {
+            field.evictExpired(nowSec)
+            activeCount = field.activeCount
+            val current = renderer
+            if (current is PresentationTimeRenderer && current.supportsPresentationTime) {
+                current.drawFrameAt(targetNanos)
+            } else {
+                current.drawFrame(targetNanos)
+            }
+        } finally {
+            Trace.endSection()
         }
         adpfController.report(System.nanoTime() - callbackStartNanos)
         lastPresentationTimeNanos = targetNanos
@@ -910,9 +931,14 @@ class CommentOverlayEngine(
 
         lastDrawnFrameTimeNanos = frameTimeNanos
         val nowSec = EngineMath.nanosToSeconds(frameTimeNanos)
-        field.evictExpired(nowSec)
-        activeCount = field.activeCount
-        renderer.drawFrame(frameTimeNanos)
+        Trace.beginSection(TRACE_FRAME)
+        try {
+            field.evictExpired(nowSec)
+            activeCount = field.activeCount
+            renderer.drawFrame(frameTimeNanos)
+        } finally {
+            Trace.endSection()
+        }
         adpfController.report(System.nanoTime() - callbackStartNanos)
 
         if (field.activeCount == 0) {
@@ -934,6 +960,11 @@ class CommentOverlayEngine(
         const val TAG = "CommentOverlayEngine"
         const val OPAQUE_ALPHA: Int = -0x1000000 // 0xFF000000
         const val THREAD_NAME = "CommentOverlayEngine"
+
+        // Perfetto / systrace で計測するための区間名 (docs/DANMAKU.md「描画の最適化」)。
+        const val TRACE_FRAME = "Danmaku#frame"
+        const val TRACE_DRAIN = "Danmaku#drain"
+        const val TRACE_RASTERIZE = "Danmaku#rasterize"
 
         /** [DanmakuField] の容量。最大同時表示数はエンジン側で別途制限する。 */
         const val MAX_CAPACITY = 300

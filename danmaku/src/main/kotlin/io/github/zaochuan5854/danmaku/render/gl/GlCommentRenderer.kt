@@ -17,6 +17,7 @@ import android.opengl.GLUtils
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.os.Trace
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceControl
@@ -420,7 +421,12 @@ class GlCommentRenderer(
         }
         prepare()
         if (canUseGl()) {
-            internalAdd(slot, comment, motion)
+            Trace.beginSection(TRACE_UPLOAD)
+            try {
+                internalAdd(slot, comment, motion)
+            } finally {
+                Trace.endSection()
+            }
         } else {
             pendingOps.addLast(PendingOp.Add(slot, comment, motion))
         }
@@ -1625,6 +1631,9 @@ class GlCommentRenderer(
     private companion object {
         const val TAG = "GlCommentRenderer"
         const val EGL_OPENGL_ES3_BIT_KHR = 0x40
+
+        /** Perfetto / systrace の区間名。コメント 1 件の登録 (テクスチャ・インスタンスの転送)。 */
+        const val TRACE_UPLOAD = "Danmaku#upload"
         const val DESTROY_TIMEOUT_MS = 1000L
         const val NO_PRESENTATION_TIME = Long.MIN_VALUE
         const val NANOS_PER_SECOND: Double = 1_000_000_000.0

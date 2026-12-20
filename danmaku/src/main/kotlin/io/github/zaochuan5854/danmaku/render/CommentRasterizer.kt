@@ -56,14 +56,35 @@ class RasterizedComment(
 )
 
 /**
- * コメント 1 件をビットマップ化する。docs/DESIGN.md 7 章「コメントのビットマップ化」。
+ * コメント内のエモート画像。キーは [EmoteUrls.selectTarget] で選んだ `EmoteTarget.cacheKey`。
+ * 画像はエモートキャッシュと共有しているので、受け取った側は recycle も変更もしてはいけない。
+ */
+class EmoteImages(val bitmaps: Map<String, Bitmap>) {
+    companion object {
+        val EMPTY = EmoteImages(emptyMap())
+    }
+}
+
+/**
+ * コメント 1 件をビットマップ化する。2 段階に分かれている。
  *
+ * 1. [loadEmotes]: コメント内のエモート画像を揃える。取得を待つことがあるので suspend。
+ *    **複数のコメントについて並行に呼んでよい** (スレッド安全)。
+ * 2. [rasterize]: 揃えた画像を使って描く。suspend しない。**同時に複数回呼ばない**
+ *    (Paint などを使い回すため、ラスタライズ用の 1 本のワーカーから順に呼ぶ)。
+ *
+ * 描き方:
  * - 1 行。縁取りを描いてから塗りを描く。
- * - エモートは [RasterizedComment.textBitmap] に描き込まず、透明な場所を空けて [RasterizedComment.emotes] で返す。
- *   エモート画像を取得できなかったときは、エモート名を文字として textBitmap に描く。
- * - ワーカースレッドから呼ぶ。エモート画像の取得を待つことがあるため suspend。
+ * - エモートは文字に描き込まず、透明な場所を空けて [RasterizedComment.emotes] で返す。
+ *   [EmoteImages] に画像がないエモートは、エモート名を文字として描く。
  */
 interface CommentRasterizer {
+    /**
+     * [message] のエモート画像を揃える。[CommentStyle.showEmotes] が false なら [EmoteImages.EMPTY]。
+     * 揃わなかったエモートは結果に含めない (rasterize が名前を文字で描く)。
+     */
+    suspend fun loadEmotes(message: DanmakuMessage, style: CommentStyle): EmoteImages
+
     /** 本文が空白だけなどで描くものがなければ null。 */
-    suspend fun rasterize(message: DanmakuMessage, style: CommentStyle): RasterizedComment?
+    fun rasterize(message: DanmakuMessage, style: CommentStyle, emotes: EmoteImages): RasterizedComment?
 }
