@@ -1,6 +1,11 @@
 package io.github.zaochuan5854.danmaku
 
+import android.graphics.PixelFormat
+import android.util.TypedValue
 import android.view.SurfaceView
+import io.github.zaochuan5854.danmaku.engine.CommentOverlayEngine
+import io.github.zaochuan5854.danmaku.render.DefaultCommentRasterizer
+import io.github.zaochuan5854.danmaku.render.gl.GlCommentRenderer
 import kotlinx.coroutines.flow.Flow
 import okhttp3.OkHttpClient
 
@@ -22,24 +27,55 @@ class DanmakuSession(
     /** エモート画像の取得に使う。アプリの既存のクライアントを渡してよい。 */
     okHttpClient: OkHttpClient,
 ) {
+    private val appContext = surfaceView.context.applicationContext
+    private val resources = surfaceView.resources
+    private val displayMetrics = resources.displayMetrics
+    private var released = false
+
+    private val renderer: GlCommentRenderer
+    private val rasterizer: DefaultCommentRasterizer
+    private val engine: CommentOverlayEngine
+
+    init {
+        surfaceView.setZOrderMediaOverlay(true)
+        surfaceView.holder.setFormat(PixelFormat.TRANSLUCENT)
+        surfaceView.isClickable = false
+        surfaceView.isFocusable = false
+        surfaceView.isFocusableInTouchMode = false
+        surfaceView.isLongClickable = false
+
+        renderer = GlCommentRenderer(surfaceView)
+        rasterizer = DefaultCommentRasterizer(appContext, okHttpClient)
+        engine = CommentOverlayEngine(
+            renderer = renderer,
+            rasterizer = rasterizer,
+            spToPx = { sp ->
+                TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, displayMetrics)
+            },
+        )
+    }
+
     /**
      * コメントの供給元を設定して流し始める。既に供給元があれば置き換える (流れているコメントはそのまま)。
      * [messages] は :danmaku 側のワーカーで collect する。
      */
     fun start(messages: Flow<DanmakuMessage>) {
-        TODO("implemented on feature/danmaku-modules")
+        if (released) return
+        engine.start(messages)
     }
 
     /** 供給元を止める。流れているコメントはそのまま流れきる。 */
     fun stop() {
-        TODO("implemented on feature/danmaku-modules")
+        if (released) return
+        engine.stopSource()
     }
 
     /**
      * 設定を反映する。不透明度と表示範囲はすぐに、それ以外は変更後に届いたコメントから反映する。
      */
     fun updateSettings(settings: DanmakuSettings) {
-        TODO("implemented on feature/danmaku-modules")
+        if (released) return
+        engine.updateSettings(settings)
     }
 
     /**
@@ -47,16 +83,21 @@ class DanmakuSession(
      * (画面が見えない・音声のみ・PiP・最小化中など)。true で再開する。
      */
     fun setRenderingEnabled(enabled: Boolean) {
-        TODO("implemented on feature/danmaku-modules")
+        if (released) return
+        engine.setRenderingEnabled(enabled)
     }
 
     /** 流れているコメントを全部消す (チャンネルの切り替えなど)。 */
     fun clear() {
-        TODO("implemented on feature/danmaku-modules")
+        if (released) return
+        engine.clear()
     }
 
     /** すべてのリソースを解放する。[surfaceView] は呼び出し側のもの。 */
     fun release() {
-        TODO("implemented on feature/danmaku-modules")
+        if (released) return
+        released = true
+        engine.release()
+        rasterizer.close()
     }
 }
