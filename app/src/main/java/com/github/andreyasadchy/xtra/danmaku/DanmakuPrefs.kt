@@ -38,7 +38,7 @@ object DanmakuPrefs {
 
     /** Int (SeekBarPreference)。不透明度 (%)。10〜100。 */
     const val OPACITY = "danmaku_opacity"
-    const val DEFAULT_OPACITY = 40
+    const val DEFAULT_OPACITY = 70
 
     /** String。文字の色 "#RRGGBB"。 */
     const val TEXT_COLOR = "danmaku_text_color"
