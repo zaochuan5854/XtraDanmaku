@@ -1,0 +1,22 @@
+package io.github.zaochuan5854.danmaku
+
+import android.content.Context
+
+/**
+ * フレームレートの選択肢 1 つ。画面のハードウェアリフレッシュレートを [divisor] で割った [fps]。
+ *
+ * 【モジュール間の契約】設定画面 (:app) がカスタムプリセットの選択肢を出すのに使う。
+ */
+data class DanmakuFrameRateOption(
+    val divisor: Int,
+    val fps: Float,
+)
+
+object DanmakuFrameRates {
+    /**
+     * [context] の画面で選べるフレームレート。fps の降順 (例: 120Hz → 120 / 60 / 30)。
+     * 決め方は元リポジトリの README「Frame-rate choices」と同じ。メインスレッドから呼んでよい。
+     */
+    fun options(context: Context): List<DanmakuFrameRateOption> =
+        TODO("implemented on feature/danmaku-modules")
+}
