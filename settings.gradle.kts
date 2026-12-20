@@ -21,3 +21,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "Xtra"
 include(":app")
+include(":danmaku-core")
+include(":danmaku")

@@ -25,7 +25,7 @@ android {
 
     defaultConfig {
         applicationId = "com.github.andreyasadchy.xtra"
-        minSdk = 24
+        minSdk = 30
         targetSdk = 37
         versionCode = 121
         versionName = "2.61.1"
@@ -95,6 +95,7 @@ dependencies {
     implementation(libs.work.runtime)
 
     implementation(libs.cronet.api)
+    implementation(project(":danmaku"))
     implementation(libs.okhttp)
     implementation(libs.okhttp.logging)
     implementation(libs.conscrypt)
@@ -116,6 +117,9 @@ dependencies {
     implementation(libs.glide.webpdecoder)
 
     implementation(libs.coroutines)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 }
 
 apollo {

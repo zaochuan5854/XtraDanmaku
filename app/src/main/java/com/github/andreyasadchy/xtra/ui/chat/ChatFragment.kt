@@ -810,6 +810,16 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
                 }
             }
         }
+        if (!requireContext().prefs().getBoolean(C.CHAT_DISABLE, false)) {
+            (parentFragment as? PlayerFragment)?.onChatFragmentViewCreated(this)
+        }
+    }
+
+    fun getDanmakuViewModel(): ChatViewModel = viewModel
+
+    fun getChannelKey(): String? = arguments?.let { args ->
+        args.getString(KEY_CHANNEL_ID)?.takeIf { it.isNotBlank() }
+            ?: args.getString(KEY_CHANNEL_LOGIN)?.takeIf { it.isNotBlank() }
     }
 
     override fun initialize() {
@@ -1247,6 +1257,7 @@ class ChatFragment : BaseNetworkFragment(), MessageClickedDialog.OnButtonClickLi
     }
 
     override fun onDestroyView() {
+        (parentFragment as? PlayerFragment)?.onChatFragmentViewDestroyed(this)
         super.onDestroyView()
         _binding = null
     }

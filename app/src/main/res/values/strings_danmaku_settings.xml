@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danmaku_settings_title">Danmaku</string>
+    <string name="danmaku_settings_category_player">Player</string>
+    <string name="danmaku_settings_category_appearance">Appearance</string>
+    <string name="danmaku_settings_category_power">Power preset</string>
+
+    <string name="danmaku_settings_chat_disabled_title">Chat is disabled</string>
+    <string name="danmaku_settings_chat_disabled_summary">Danmaku shows chat messages, so it will not appear while chat is disabled. Tap to open Chat settings.</string>
+    <string name="danmaku_settings_live_only_title">Live streams only</string>
+    <string name="danmaku_settings_live_only_summary">Danmaku is shown on live streams only. It does not appear on archives or downloaded videos.</string>
+
+    <string name="danmaku_settings_button_title">Show toggle button in the player</string>
+    <string name="danmaku_settings_button_summary">Show the danmaku on/off button in the player controls</string>
+    <string name="danmaku_settings_hide_in_pip_title">Hide in picture-in-picture</string>
+    <string name="danmaku_settings_hide_in_pip_summary">Do not show danmaku while in picture-in-picture mode</string>
+
+    <string name="danmaku_settings_duration_title">Flowing duration</string>
+    <string name="danmaku_settings_duration_summary">%1$d s</string>
+    <string name="danmaku_settings_text_size_title">Text size</string>
+    <string name="danmaku_settings_text_size_summary">%1$d sp (in full screen; scaled down with the video)</string>
+    <string name="danmaku_settings_display_area_title">Display area</string>
+    <string name="danmaku_settings_display_area_summary">Top %1$d%% of the video</string>
+    <string name="danmaku_settings_opacity_title">Opacity</string>
+    <string name="danmaku_settings_opacity_summary">%1$d%%</string>
+    <string name="danmaku_settings_text_color_title">Text color</string>
+    <string name="danmaku_settings_outline_color_title">Outline color</string>
+    <string name="danmaku_settings_preview_title">Preview</string>
+    <string name="danmaku_settings_preview_sample">Comment</string>
+
+    <string name="danmaku_settings_color_white">White</string>
+    <string name="danmaku_settings_color_red">Red</string>
+    <string name="danmaku_settings_color_pink">Pink</string>
+    <string name="danmaku_settings_color_orange">Orange</string>
+    <string name="danmaku_settings_color_yellow">Yellow</string>
+    <string name="danmaku_settings_color_green">Green</string>
+    <string name="danmaku_settings_color_cyan">Cyan</string>
+    <string name="danmaku_settings_color_blue">Blue</string>
+    <string name="danmaku_settings_color_purple">Purple</string>
+    <string name="danmaku_settings_color_black">Black</string>
+    <string name="danmaku_settings_color_custom">Custom (6-digit hex)…</string>
+    <string name="danmaku_settings_color_hex_hint">#RRGGBB</string>
+    <string name="danmaku_settings_color_format_hint">6-digit hexadecimal color (e.g. #FF8800 or FF8800)</string>
+    <string name="danmaku_settings_color_invalid">Enter a 6-digit hexadecimal color (e.g. #FF8800)</string>
+
+    <string name="danmaku_settings_preset_title">Power preset</string>
+    <string name="danmaku_settings_preset_entry_performance">Performance: max refresh rate (%1$s) · up to 100 comments · emotes on · ADPF performance</string>
+    <string name="danmaku_settings_preset_entry_balance">Balanced: largest option up to 72 fps (%1$s) · up to 50 comments · emotes on · ADPF efficiency</string>
+    <string name="danmaku_settings_preset_entry_battery">Battery: largest option up to 36 fps or smallest (%1$s) · up to 30 comments · emotes on · ADPF efficiency</string>
+    <string name="danmaku_settings_preset_entry_custom">Custom: choose frame rate, max comments (10–300), emotes, ADPF, and low resolution</string>
+
+    <string name="danmaku_settings_custom_fps_title">Frame rate</string>
+    <string name="danmaku_settings_custom_max_comments_title">Maximum simultaneous comments</string>
+    <string name="danmaku_settings_custom_max_comments_summary">%1$d comments</string>
+    <string name="danmaku_settings_custom_emotes_title">Show emotes</string>
+    <string name="danmaku_settings_custom_emotes_summary">Show emotes in comments</string>
+    <string name="danmaku_settings_custom_adpf_title">ADPF</string>
+    <string name="danmaku_settings_custom_adpf_summary">Use Android Dynamic Performance Framework hints for performance and power</string>
+    <string name="danmaku_settings_custom_low_resolution_title">Low-resolution rendering</string>
+    <string name="danmaku_settings_custom_low_resolution_summary">Render at 0.75× resolution to save power (slightly softer text)</string>
+    <string name="danmaku_settings_fps">%1$s fps</string>
+    <string name="danmaku_settings_fps_unknown">Unknown</string>
+
+    <string name="danmaku_settings_reset_title">Reset to defaults</string>
+    <string name="danmaku_settings_reset_summary">Restore all danmaku settings to their defaults</string>
+    <string name="danmaku_settings_reset_confirm">Reset danmaku settings to their defaults?</string>
+    <string name="danmaku_settings_reset_positive">Reset</string>
+    <string name="danmaku_settings_reset_done">Danmaku settings reset to defaults</string>
+</resources>

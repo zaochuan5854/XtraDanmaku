@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="16dp"
+    android:paddingLeft="16dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="16dp"
+    android:paddingRight="16dp"
+    android:paddingBottom="8dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/danmaku_settings_preview_title"
+        android:textAppearance="?attr/textAppearanceTitleSmall"
+        android:textColor="?android:attr/textColorPrimary" />
+
+    <com.github.andreyasadchy.xtra.danmaku.DanmakuPreviewView
+        android:id="@+id/danmaku_settings_preview_view"
+        android:layout_width="match_parent"
+        android:layout_height="96dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/danmaku_settings_preview_background"
+        android:importantForAccessibility="no" />
+</LinearLayout>

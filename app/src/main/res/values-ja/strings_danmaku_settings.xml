@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danmaku_settings_title">弾幕</string>
+    <string name="danmaku_settings_category_player">プレーヤー</string>
+    <string name="danmaku_settings_category_appearance">見た目</string>
+    <string name="danmaku_settings_category_power">電力プリセット</string>
+
+    <string name="danmaku_settings_chat_disabled_title">チャットが無効になっています</string>
+    <string name="danmaku_settings_chat_disabled_summary">弾幕はチャットのコメントを流すため、チャットが無効の間は表示されません。タップしてチャット設定を開きます。</string>
+    <string name="danmaku_settings_live_only_title">ライブ配信のみ</string>
+    <string name="danmaku_settings_live_only_summary">弾幕はライブ配信でのみ表示されます。アーカイブやダウンロードした動画では流れません。</string>
+
+    <string name="danmaku_settings_button_title">プレーヤーに切り替えボタンを表示</string>
+    <string name="danmaku_settings_button_summary">プレーヤーのコントロールに弾幕のオン/オフボタンを表示します</string>
+    <string name="danmaku_settings_hide_in_pip_title">PiP 中は流さない</string>
+    <string name="danmaku_settings_hide_in_pip_summary">ピクチャー イン ピクチャー表示中は弾幕を流しません</string>
+
+    <string name="danmaku_settings_duration_title">流れる時間</string>
+    <string name="danmaku_settings_duration_summary">%1$d 秒</string>
+    <string name="danmaku_settings_text_size_title">文字サイズ</string>
+    <string name="danmaku_settings_text_size_summary">%1$d sp（全画面時。動画が小さいときは合わせて縮小）</string>
+    <string name="danmaku_settings_display_area_title">表示範囲</string>
+    <string name="danmaku_settings_display_area_summary">動画の上端から %1$d%% まで</string>
+    <string name="danmaku_settings_opacity_title">不透明度</string>
+    <string name="danmaku_settings_opacity_summary">%1$d%%</string>
+    <string name="danmaku_settings_text_color_title">文字の色</string>
+    <string name="danmaku_settings_outline_color_title">縁取りの色</string>
+    <string name="danmaku_settings_preview_title">プレビュー</string>
+    <string name="danmaku_settings_preview_sample">コメント</string>
+
+    <string name="danmaku_settings_color_white">白</string>
+    <string name="danmaku_settings_color_red">赤</string>
+    <string name="danmaku_settings_color_pink">ピンク</string>
+    <string name="danmaku_settings_color_orange">オレンジ</string>
+    <string name="danmaku_settings_color_yellow">黄色</string>
+    <string name="danmaku_settings_color_green">緑</string>
+    <string name="danmaku_settings_color_cyan">水色</string>
+    <string name="danmaku_settings_color_blue">青</string>
+    <string name="danmaku_settings_color_purple">紫</string>
+    <string name="danmaku_settings_color_black">黒</string>
+    <string name="danmaku_settings_color_custom">カスタム (6 桁 16 進)…</string>
+    <string name="danmaku_settings_color_hex_hint">#RRGGBB</string>
+    <string name="danmaku_settings_color_format_hint">6 桁の 16 進数 (例: #FF8800 または FF8800)</string>
+    <string name="danmaku_settings_color_invalid">6 桁の 16 進数で入力してください (例: #FF8800)</string>
+
+    <string name="danmaku_settings_preset_title">電力プリセット</string>
+    <string name="danmaku_settings_preset_entry_performance">パフォーマンス: 最高リフレッシュレート (%1$s)・最大 100 コメント・エモート ON・ADPF 性能優先</string>
+    <string name="danmaku_settings_preset_entry_balance">バランス: 72 fps 以下で最大 (%1$s)・最大 50 コメント・エモート ON・ADPF 省電力優先</string>
+    <string name="danmaku_settings_preset_entry_battery">バッテリー: 36 fps 以下で最大、なければ最小 (%1$s)・最大 30 コメント・エモート ON・ADPF 省電力優先</string>
+    <string name="danmaku_settings_preset_entry_custom">カスタム: フレームレート・最大同時表示数 (10〜300)・エモート・ADPF・低解像度を個別に設定</string>
+
+    <string name="danmaku_settings_custom_fps_title">フレームレート</string>
+    <string name="danmaku_settings_custom_max_comments_title">最大同時表示数</string>
+    <string name="danmaku_settings_custom_max_comments_summary">%1$d コメント</string>
+    <string name="danmaku_settings_custom_emotes_title">エモートを表示</string>
+    <string name="danmaku_settings_custom_emotes_summary">コメント内のエモートを表示</string>
+    <string name="danmaku_settings_custom_adpf_title">ADPF</string>
+    <string name="danmaku_settings_custom_adpf_summary">Android の動的パフォーマンス フレームワーク (ADPF) のヒントを使う</string>
+    <string name="danmaku_settings_custom_low_resolution_title">低解像度で描画</string>
+    <string name="danmaku_settings_custom_low_resolution_summary">描画バッファを 0.75 倍にして省電力化します (文字は少しぼやけます)</string>
+    <string name="danmaku_settings_fps">%1$s fps</string>
+    <string name="danmaku_settings_fps_unknown">不明</string>
+
+    <string name="danmaku_settings_reset_title">既定に戻す</string>
+    <string name="danmaku_settings_reset_summary">弾幕の設定をすべて初期値に戻します</string>
+    <string name="danmaku_settings_reset_confirm">弾幕の設定を既定値に戻しますか？</string>
+    <string name="danmaku_settings_reset_positive">リセット</string>
+    <string name="danmaku_settings_reset_done">弾幕の設定を既定値に戻しました</string>
+</resources>
