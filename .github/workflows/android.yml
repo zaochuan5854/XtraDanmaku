@@ -4,6 +4,11 @@ on:
   push:
     branches: [ master ]
 
+# The release steps push the "latest" tag and create a release, which the
+# default read-only GITHUB_TOKEN of this fork cannot do.
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -32,7 +37,13 @@ jobs:
         path: app/build/outputs/apk/release/*.apk
 
     - name: Generate release notes
-      run: git log refs/tags/latest..HEAD --oneline --decorate=no > notes.txt
+      run: |
+        if git rev-parse -q --verify refs/tags/latest >/dev/null; then
+          git log refs/tags/latest..HEAD --oneline --decorate=no > notes.txt
+        else
+          # First release on this repository: there is no previous "latest" tag yet.
+          git log -n 30 --oneline --decorate=no > notes.txt
+        fi
 
     - name: Update tag
       run: |
