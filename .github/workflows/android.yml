@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [ master ]
+  workflow_dispatch:
 
 # The release steps push the "latest" tag and create a release, which the
 # default read-only GITHUB_TOKEN of this fork cannot do.
