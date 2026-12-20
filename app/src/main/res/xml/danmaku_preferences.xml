@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.preference.PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <Preference
+        android:key="danmaku_settings_chat_disabled_warning"
+        android:title="@string/danmaku_settings_chat_disabled_title"
+        android:summary="@string/danmaku_settings_chat_disabled_summary"
+        android:icon="@drawable/danmaku_settings_ic_warning"
+        android:visible="false"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <Preference
+        android:key="danmaku_settings_live_only"
+        android:title="@string/danmaku_settings_live_only_title"
+        android:summary="@string/danmaku_settings_live_only_summary"
+        android:selectable="false"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <PreferenceCategory
+        android:title="@string/danmaku_settings_category_player"
+        app:iconSpaceReserved="false">
+
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="danmaku_button"
+            android:title="@string/danmaku_settings_button_title"
+            android:summary="@string/danmaku_settings_button_summary"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="danmaku_hide_in_pip"
+            android:title="@string/danmaku_settings_hide_in_pip_title"
+            android:summary="@string/danmaku_settings_hide_in_pip_summary"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        android:title="@string/danmaku_settings_category_appearance"
+        app:iconSpaceReserved="false">
+
+        <SeekBarPreference
+            android:defaultValue="4"
+            android:key="danmaku_duration"
+            android:max="10"
+            android:title="@string/danmaku_settings_duration_title"
+            app:iconSpaceReserved="false"
+            app:min="2"
+            app:showSeekBarValue="true"
+            app:singleLineTitle="false" />
+
+        <SeekBarPreference
+            android:defaultValue="28"
+            android:key="danmaku_text_size"
+            android:max="64"
+            android:title="@string/danmaku_settings_text_size_title"
+            app:iconSpaceReserved="false"
+            app:min="12"
+            app:showSeekBarValue="true"
+            app:singleLineTitle="false" />
+
+        <SeekBarPreference
+            android:defaultValue="100"
+            android:key="danmaku_display_area"
+            android:max="100"
+            android:title="@string/danmaku_settings_display_area_title"
+            app:iconSpaceReserved="false"
+            app:min="10"
+            app:showSeekBarValue="true"
+            app:singleLineTitle="false" />
+
+        <SeekBarPreference
+            android:defaultValue="100"
+            android:key="danmaku_opacity"
+            android:max="100"
+            android:title="@string/danmaku_settings_opacity_title"
+            app:iconSpaceReserved="false"
+            app:min="10"
+            app:showSeekBarValue="true"
+            app:singleLineTitle="false" />
+
+        <com.github.andreyasadchy.xtra.danmaku.DanmakuColorPreference
+            android:defaultValue="#FFFFFF"
+            android:key="danmaku_text_color"
+            android:title="@string/danmaku_settings_text_color_title"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <com.github.andreyasadchy.xtra.danmaku.DanmakuColorPreference
+            android:defaultValue="#000000"
+            android:key="danmaku_outline_color"
+            android:title="@string/danmaku_settings_outline_color_title"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <com.github.andreyasadchy.xtra.danmaku.DanmakuPreviewPreference
+            android:key="danmaku_settings_preview"
+            android:selectable="false"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        android:title="@string/danmaku_settings_category_power"
+        app:iconSpaceReserved="false">
+
+        <ListPreference
+            android:defaultValue="balance"
+            android:key="danmaku_preset"
+            android:title="@string/danmaku_settings_preset_title"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <ListPreference
+            android:defaultValue="2"
+            android:key="danmaku_custom_fps_divisor"
+            android:title="@string/danmaku_settings_custom_fps_title"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <SeekBarPreference
+            android:defaultValue="50"
+            android:key="danmaku_custom_max_comments"
+            android:max="300"
+            android:title="@string/danmaku_settings_custom_max_comments_title"
+            app:iconSpaceReserved="false"
+            app:min="10"
+            app:showSeekBarValue="true"
+            app:singleLineTitle="false" />
+
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="danmaku_custom_emotes"
+            android:title="@string/danmaku_settings_custom_emotes_title"
+            android:summary="@string/danmaku_settings_custom_emotes_summary"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="danmaku_custom_adpf"
+            android:title="@string/danmaku_settings_custom_adpf_title"
+            android:summary="@string/danmaku_settings_custom_adpf_summary"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="danmaku_custom_low_resolution"
+            android:title="@string/danmaku_settings_custom_low_resolution_title"
+            android:summary="@string/danmaku_settings_custom_low_resolution_summary"
+            app:iconSpaceReserved="false"
+            app:singleLineTitle="false" />
+    </PreferenceCategory>
+
+    <Preference
+        android:key="danmaku_settings_reset"
+        android:title="@string/danmaku_settings_reset_title"
+        android:summary="@string/danmaku_settings_reset_summary"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+</androidx.preference.PreferenceScreen>
