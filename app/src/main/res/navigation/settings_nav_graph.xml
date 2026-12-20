@@ -33,6 +33,13 @@
         android:id="@+id/action_global_chatSettingsFragment"
         app:destination="@id/chatSettingsFragment" />
     <fragment
+        android:id="@+id/danmakuSettingsFragment"
+        android:name="com.github.andreyasadchy.xtra.danmaku.DanmakuSettingsFragment"
+        android:label="@string/danmaku_settings_title" />
+    <action
+        android:id="@+id/action_global_danmakuSettingsFragment"
+        app:destination="@id/danmakuSettingsFragment" />
+    <fragment
         android:id="@+id/playerSettingsFragment"
         android:name="com.github.andreyasadchy.xtra.ui.settings.SettingsActivity$PlayerSettingsFragment"
         android:label="@string/player_settings" />

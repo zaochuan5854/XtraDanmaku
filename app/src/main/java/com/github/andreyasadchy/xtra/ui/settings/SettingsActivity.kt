@@ -251,6 +251,10 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    fun onSettingsChanged() {
+        setResult()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean(KEY_CHANGED, changed)
         super.onSaveInstanceState(outState)
@@ -377,6 +381,11 @@ class SettingsActivity : AppCompatActivity() {
             findPreference<Preference>("chat_settings")?.setOnPreferenceClickListener {
                 requireActivity().findViewById<AppBarLayout>(R.id.appBar)?.setExpanded(true)
                 findNavController().navigate(SettingsNavGraphDirections.actionGlobalChatSettingsFragment())
+                true
+            }
+            findPreference<Preference>("danmaku_settings")?.setOnPreferenceClickListener {
+                requireActivity().findViewById<AppBarLayout>(R.id.appBar)?.setExpanded(true)
+                findNavController().navigate(SettingsNavGraphDirections.actionGlobalDanmakuSettingsFragment())
                 true
             }
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !requireActivity().packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
