@@ -117,6 +117,9 @@ dependencies {
     implementation(libs.glide.webpdecoder)
 
     implementation(libs.coroutines)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 }
 
 apollo {

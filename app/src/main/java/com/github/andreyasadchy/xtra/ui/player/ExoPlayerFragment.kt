@@ -165,6 +165,7 @@ class ExoPlayerFragment : PlayerFragment() {
                 } else {
                     binding.playerSurface.visibility = View.VISIBLE
                 }
+                updateDanmakuState()
             }
         }
         val serviceListener = object : ExoPlayerService.Listener {
@@ -327,6 +328,7 @@ class ExoPlayerFragment : PlayerFragment() {
                     playbackService?.player?.let { player ->
                         setPipActions(player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE && player.playWhenReady)
                     }
+                    updateDanmakuState()
                 }
             }
 
@@ -549,6 +551,7 @@ class ExoPlayerFragment : PlayerFragment() {
         serviceConnection?.let { requireContext().unbindService(it) }
         serviceConnection = null
         playbackService = null
+        updateDanmakuState()
     }
 
     override fun close(deleteStates: Boolean) {

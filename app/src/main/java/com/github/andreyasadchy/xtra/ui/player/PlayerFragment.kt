@@ -37,6 +37,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.trackPipAnimationHintView
 import androidx.annotation.OptIn
+import androidx.appcompat.widget.TooltipCompat
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
@@ -58,11 +59,14 @@ import androidx.media3.ui.TimeBar
 import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.RecyclerView
 import com.github.andreyasadchy.xtra.R
+import com.github.andreyasadchy.xtra.XtraApp
+import com.github.andreyasadchy.xtra.danmaku.DanmakuController
 import com.github.andreyasadchy.xtra.databinding.FragmentPlayerBinding
 import com.github.andreyasadchy.xtra.model.VideoQuality
 import com.github.andreyasadchy.xtra.model.ui.Video
 import com.github.andreyasadchy.xtra.ui.channel.ChannelPagerFragmentDirections
 import com.github.andreyasadchy.xtra.ui.chat.ChatFragment
+import com.github.andreyasadchy.xtra.ui.chat.ChatViewModel
 import com.github.andreyasadchy.xtra.ui.common.BaseNetworkFragment
 import com.github.andreyasadchy.xtra.ui.common.IntegrityDialog
 import com.github.andreyasadchy.xtra.ui.common.RadioButtonDialogFragment
@@ -94,6 +98,8 @@ abstract class PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFragment
     private var _binding: FragmentPlayerBinding? = null
     protected val binding get() = _binding!!
     protected val viewModel: PlayerViewModel by viewModels { PlayerViewModelFactory }
+    private var danmakuController: DanmakuController? = null
+    private var pendingChatBinding: Pair<ChatViewModel, String>? = null
     protected var chatFragment: ChatFragment? = null
     protected open val playbackService: BasePlaybackService? = null
     protected var started = false
@@ -176,6 +182,7 @@ abstract class PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFragment
     @SuppressLint("ClickableViewAccessibility")
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        initDanmaku()
         with(binding) {
             viewLifecycleOwner.lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -625,11 +632,69 @@ abstract class PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFragment
                 duration.text = DateUtils.formatElapsedTime(0)
                 subtitleView.setUserDefaultStyle()
                 subtitleView.setUserDefaultTextSize()
+                toggleDanmaku.setOnClickListener {
+                    showController(force = true)
+                    danmakuController?.toggleEnabled()
+                }
             }
         }
     }
 
+    private fun initDanmaku() {
+        val app = requireContext().applicationContext as XtraApp
+        val controller = DanmakuController(
+            context = requireContext(),
+            surfaceView = binding.danmakuSurface,
+            okHttpClient = app.xtraModule.okHttpClient.value,
+        ) { state -> applyDanmakuState(state) }
+        danmakuController = controller
+        controller.setMinimized(!isMaximized)
+        pendingChatBinding?.let { (viewModel, channelKey) ->
+            controller.bindChat(viewModel, channelKey)
+        }
+    }
+
+    private fun applyDanmakuState(state: DanmakuController.UiState) {
+        val button = _binding?.playerControls?.toggleDanmaku ?: return
+        button.isVisible = state.buttonVisible
+        val description = getString(if (state.enabled) R.string.danmaku_toggle_on else R.string.danmaku_toggle_off)
+        button.setImageResource(if (state.enabled) R.drawable.baseline_danmaku_on_24 else R.drawable.baseline_danmaku_off_24)
+        button.contentDescription = description
+        TooltipCompat.setTooltipText(button, description)
+    }
+
+    protected fun updateDanmakuState() {
+        val controller = danmakuController ?: return
+        val service = playbackService
+        val isLive = service?.type == BasePlaybackService.STREAM && !service.channelLogin.isNullOrBlank()
+        val audioOnly = service?.quality?.name == VideoQuality.AUDIO_ONLY_QUALITY ||
+            service?.quality?.name == VideoQuality.CHAT_ONLY_QUALITY
+        val inPip = activity?.isInPictureInPictureMode == true
+        controller.setLive(isLive)
+        controller.setAudioOnly(audioOnly)
+        controller.setInPictureInPicture(inPip)
+        controller.setMinimized(!isMaximized)
+    }
+
+    fun onChatFragmentViewCreated(fragment: ChatFragment) {
+        chatFragment = fragment
+        if (requireContext().prefs().getBoolean(C.CHAT_DISABLE, false)) return
+        val channelKey = fragment.getChannelKey() ?: playbackService?.channelLogin
+        if (channelKey.isNullOrBlank()) return
+        val viewModel = fragment.getDanmakuViewModel()
+        pendingChatBinding = viewModel to channelKey
+        danmakuController?.bindChat(viewModel, channelKey)
+    }
+
+    fun onChatFragmentViewDestroyed(fragment: ChatFragment) {
+        if (chatFragment === fragment) {
+            pendingChatBinding = null
+            danmakuController?.unbindChat()
+        }
+    }
+
     fun start() {
+        updateDanmakuState()
         with(binding) {
             viewLifecycleOwner.lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -1712,6 +1777,7 @@ abstract class PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFragment
                 }
             }
         }
+        updateDanmakuState()
     }
 
     protected fun showController(show: Boolean = true, force: Boolean = false) {
@@ -1931,6 +1997,15 @@ abstract class PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFragment
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        danmakuController?.let {
+            it.refreshSettings()
+            it.setScreenVisible(true)
+        }
+        updateDanmakuState()
+    }
+
     override fun onResume() {
         super.onResume()
         val isInPIPMode = when {
@@ -1946,6 +2021,8 @@ abstract class PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFragment
             }
             useController = false
         }
+        danmakuController?.setInPictureInPicture(requireActivity().isInPictureInPictureMode)
+        updateDanmakuState()
     }
 
     override fun initialize() {
@@ -2011,16 +2088,20 @@ abstract class PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFragment
                 useController = true
             }
         }
+        danmakuController?.setInPictureInPicture(isInPictureInPictureMode)
+        updateDanmakuState()
     }
 
     override fun onStop() {
         super.onStop()
         binding.playerControls.root.removeCallbacks(controllerHideAction)
+        danmakuController?.setScreenVisible(false)
     }
 
     fun minimize() {
         with(binding) {
             isMaximized = false
+            danmakuController?.setMinimized(true)
             if (playbackService?.type == BasePlaybackService.STREAM && chatFragment?.emoteMenuIsVisible() == true) {
                 chatFragment?.toggleBackPressedCallback(false)
             }
@@ -2090,6 +2171,7 @@ abstract class PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFragment
     fun maximize() {
         with(binding) {
             isMaximized = true
+            danmakuController?.setMinimized(false)
             requireActivity().onBackPressedDispatcher.addCallback(this@PlayerFragment, backPressedCallback)
             if (playbackService?.type == BasePlaybackService.STREAM && chatFragment?.emoteMenuIsVisible() == true) {
                 chatFragment?.toggleBackPressedCallback(true)
@@ -2369,6 +2451,9 @@ abstract class PlayerFragment : BaseNetworkFragment(), RadioButtonDialogFragment
     }
 
     override fun onDestroyView() {
+        danmakuController?.release()
+        danmakuController = null
+        pendingChatBinding = null
         super.onDestroyView()
         _binding = null
     }

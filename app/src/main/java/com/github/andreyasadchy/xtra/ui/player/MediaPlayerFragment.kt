@@ -175,6 +175,7 @@ class MediaPlayerFragment : PlayerFragment() {
                     playbackService?.player?.setDisplay(null)
                     binding.playerSurface.visibility = View.GONE
                 }
+                updateDanmakuState()
             }
         }
         val callback = object : SurfaceHolder.Callback {
@@ -247,6 +248,7 @@ class MediaPlayerFragment : PlayerFragment() {
                     playbackService?.player?.let { player ->
                         setPipActions(player.isPlaying)
                     }
+                    updateDanmakuState()
                 }
             }
 
@@ -407,6 +409,7 @@ class MediaPlayerFragment : PlayerFragment() {
         serviceConnection?.let { requireContext().unbindService(it) }
         serviceConnection = null
         playbackService = null
+        updateDanmakuState()
     }
 
     override fun close(deleteStates: Boolean) {
