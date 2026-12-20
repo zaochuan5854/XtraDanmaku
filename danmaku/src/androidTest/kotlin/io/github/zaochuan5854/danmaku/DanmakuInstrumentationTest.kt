@@ -68,8 +68,10 @@ class DanmakuInstrumentationTest {
         val height = bitmap.height
         var count = 0
         val step = 4
-        for (y in height / 10 until height * 9 / 10 step step) {
-            for (x in width / 10 until width * 9 / 10 step step) {
+        // Another app's PiP window can sit at the top-right of the display; check the
+        // lower 65% of the screen where flowing comments still pass through.
+        for (y in height * 30 / 100 until height * 95 / 100 step step) {
+            for (x in width * 5 / 100 until width * 95 / 100 step step) {
                 val pixel = bitmap.getPixel(x, y)
                 val r = (pixel shr 16) and 0xFF
                 val g = (pixel shr 8) and 0xFF
@@ -103,9 +105,10 @@ class DanmakuInstrumentationTest {
     private fun captureScreenshotStats(
         scenario: ActivityScenario<DanmakuTestActivity>,
         name: String,
+        minBright: Int = 0,
     ): Pair<Int, Int> {
         var lastError: String = ""
-        repeat(5) {
+        repeat(6) {
             ensureForeground(scenario)
             val bitmap = uiAutomation.takeScreenshot()
             assertNotNull("screenshot failed: $name", bitmap)
@@ -121,6 +124,12 @@ class DanmakuInstrumentationTest {
             val width = bitmap.width
             val height = bitmap.height
             bitmap.recycle()
+            if (bright < minBright) {
+                lastError = "too few bright pixels ($bright < $minBright)"
+                Log.w(TAG, "screenshot $name retry: $lastError")
+                Thread.sleep(700)
+                return@repeat
+            }
             saveScreenshot(name)
             Log.i(TAG, "screenshot $name: ${width}x$height brightPixels=$bright")
             return width to bright
@@ -280,7 +289,7 @@ class DanmakuInstrumentationTest {
             }
             Thread.sleep(4_000)
             captureVisibleDeviceBlock(scenario, "flowing")
-            val stats = captureScreenshotStats(scenario, "flowing")
+            val stats = captureScreenshotStats(scenario, "flowing", 3_000)
             val flowingBright = stats.second
 
             // エモート画像が実ネットワークで取得されてディスクキャッシュに載っているかも確認する。
@@ -318,7 +327,7 @@ class DanmakuInstrumentationTest {
                 "opacity 50% should be applied as layer alpha=0.5",
                 halfBlock.contains("alpha=0.500000"),
             )
-            captureScreenshotStats(scenario, "half_area_opacity")
+            captureScreenshotStats(scenario, "half_area_opacity", 3_000)
 
             // 5. 設定を戻してリサイズ (SurfaceView を 60% の大きさにする)。
             scenario.onActivity { activity ->
@@ -327,7 +336,7 @@ class DanmakuInstrumentationTest {
             }
             Thread.sleep(2_500)
             captureVisibleDeviceBlock(scenario, "resized")
-            val resizedStats = captureScreenshotStats(scenario, "resized")
+            val resizedStats = captureScreenshotStats(scenario, "resized", 3_000)
             assertTrue("comments should still draw after resize", resizedStats.second > 20)
 
             // 6. 元の大きさに戻して回転する。
@@ -337,7 +346,7 @@ class DanmakuInstrumentationTest {
             }
             Thread.sleep(2_500)
             captureVisibleDeviceBlock(scenario, "landscape")
-            val rotatedStats = captureScreenshotStats(scenario, "landscape")
+            val rotatedStats = captureScreenshotStats(scenario, "landscape", 3_000)
 
             // 7. カスタムプリセットの低解像度描画 (0.75 倍バッファ) に切り替える。
             scenario.onActivity { activity ->
@@ -360,7 +369,7 @@ class DanmakuInstrumentationTest {
                 "low-resolution rendering should scale the 0.75x buffer up (scale 1.3333)",
                 lowResBlock.contains("scale x=1.3333") && lowResBlock.contains("y=1.3333"),
             )
-            val lowResStats = captureScreenshotStats(scenario, "low_resolution")
+            val lowResStats = captureScreenshotStats(scenario, "low_resolution", 3_000)
             assertTrue("comments should still draw in low resolution", lowResStats.second > 20)
 
             // 8. setRenderingEnabled(false) で消して隠し、true で再開する。
@@ -374,7 +383,7 @@ class DanmakuInstrumentationTest {
             }
             Thread.sleep(2_000)
             captureVisibleDeviceBlock(scenario, "rendering_resumed")
-            val resumedStats = captureScreenshotStats(scenario, "rendering_resumed")
+            val resumedStats = captureScreenshotStats(scenario, "rendering_resumed", 3_000)
             assertTrue(
                 "comments should draw after rendering is re-enabled (disabled=$disabledBright resumed=${resumedStats.second})",
                 resumedStats.second > disabledBright + 500,
