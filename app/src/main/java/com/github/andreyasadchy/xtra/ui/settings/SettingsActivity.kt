@@ -251,10 +251,6 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    fun onSettingsChanged() {
-        setResult()
-    }
-
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean(KEY_CHANGED, changed)
         super.onSaveInstanceState(outState)

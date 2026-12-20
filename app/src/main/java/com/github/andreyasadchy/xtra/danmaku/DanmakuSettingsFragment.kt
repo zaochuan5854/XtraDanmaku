@@ -28,24 +28,15 @@ class DanmakuSettingsFragment : MaterialPreferenceFragment() {
 
     private var frameRateOptions: List<DanmakuFrameRateOption> = emptyList()
 
+    // 弾幕の設定はプレーヤー (DanmakuController) が SharedPreferences を監視して即座に反映する。
+    // SettingsActivity の「変更あり」(RESULT_OK) は MainActivity を recreate して再生中の配信を
+    // 作り直してしまうので、ここでは立てない。
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key != null) {
-            when {
-                key == C.CHAT_DISABLE -> updateWarningVisibility()
-                key == DanmakuPrefs.PRESET -> {
-                    updateCustomEnabled()
-                    markChanged()
-                }
-                key == DanmakuPrefs.CUSTOM_FPS_DIVISOR -> {
-                    refreshFrameRateSummary()
-                    markChanged()
-                }
-                key in PREVIEW_KEYS -> {
-                    updatePreview()
-                    markChanged()
-                }
-                key in DANMAKU_KEYS -> markChanged()
-            }
+        when (key) {
+            C.CHAT_DISABLE -> updateWarningVisibility()
+            DanmakuPrefs.PRESET -> updateCustomEnabled()
+            DanmakuPrefs.CUSTOM_FPS_DIVISOR -> refreshFrameRateSummary()
+            in PREVIEW_KEYS -> updatePreview()
         }
     }
 
@@ -243,10 +234,6 @@ class DanmakuSettingsFragment : MaterialPreferenceFragment() {
         findPreference<DanmakuPreviewPreference>(KEY_PREVIEW)?.refresh()
     }
 
-    private fun markChanged() {
-        (activity as? SettingsActivity)?.onSettingsChanged()
-    }
-
     override fun onStart() {
         super.onStart()
         context?.prefs()?.registerOnSharedPreferenceChangeListener(prefsListener)
@@ -306,10 +293,6 @@ class DanmakuSettingsFragment : MaterialPreferenceFragment() {
             DanmakuPrefs.CUSTOM_EMOTES,
             DanmakuPrefs.CUSTOM_ADPF,
             DanmakuPrefs.CUSTOM_LOW_RESOLUTION,
-        )
-        private val DANMAKU_KEYS = DanmakuPrefs.SETTINGS_KEYS + setOf(
-            DanmakuPrefs.BUTTON,
-            DanmakuPrefs.HIDE_IN_PIP,
         )
     }
 }
