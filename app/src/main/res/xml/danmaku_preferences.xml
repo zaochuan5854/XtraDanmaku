@@ -75,7 +75,7 @@
             app:singleLineTitle="false" />
 
         <SeekBarPreference
-            android:defaultValue="100"
+            android:defaultValue="40"
             android:key="danmaku_opacity"
             android:max="100"
             android:title="@string/danmaku_settings_opacity_title"

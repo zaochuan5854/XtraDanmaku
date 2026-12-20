@@ -14,7 +14,7 @@ import io.github.zaochuan5854.danmaku.DanmakuSettings
 object DanmakuPrefs {
     /** Boolean。プレーヤーで弾幕を流すか (プレーヤーの切り替えボタンが書く)。 */
     const val ENABLED = "danmaku_enabled"
-    const val DEFAULT_ENABLED = false
+    const val DEFAULT_ENABLED = true
 
     /** Boolean。プレーヤーに切り替えボタンを出すか。 */
     const val BUTTON = "danmaku_button"
@@ -38,7 +38,7 @@ object DanmakuPrefs {
 
     /** Int (SeekBarPreference)。不透明度 (%)。10〜100。 */
     const val OPACITY = "danmaku_opacity"
-    const val DEFAULT_OPACITY = 100
+    const val DEFAULT_OPACITY = 40
 
     /** String。文字の色 "#RRGGBB"。 */
     const val TEXT_COLOR = "danmaku_text_color"

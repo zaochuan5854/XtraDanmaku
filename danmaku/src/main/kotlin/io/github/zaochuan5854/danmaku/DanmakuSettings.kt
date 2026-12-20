@@ -25,7 +25,7 @@ data class DanmakuSettings(
     /** 縁取りの色 (0xRRGGBB)。 */
     val outlineColor: Int = 0x000000,
     /** 不透明度 (%)。[OPACITY_RANGE]。レイヤーの alpha で適用する (描画コストなし、上限なし)。 */
-    val opacityPercent: Int = 100,
+    val opacityPercent: Int = 40,
     /** 電力プリセット。 */
     val preset: DanmakuPowerPreset = DanmakuPowerPreset.BALANCE,
     /** カスタムプリセットの値。 */
