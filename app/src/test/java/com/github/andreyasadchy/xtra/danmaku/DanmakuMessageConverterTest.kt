@@ -195,33 +195,24 @@ class DanmakuMessageConverterTest {
     }
 
     @Test
-    fun replyMessageConvertsBodyWithoutUserNameAndUsesParentEmotes() {
-        val parent = userMessage(
-            text = "😀 Kappa",
-            id = "parent",
-            userId = "u1",
-            emotes = listOf(TwitchEmote(id = "25", begin = 2, end = 6)),
-        )
-        val reply = ChatMessage(
+    fun replyQuoteLineIsNotFlowedButReplyBodyIs() {
+        // Xtra は返信を「引用の行 (REPLY_MESSAGE、元の発言を持つ)」と「返信の本文 (USER_MESSAGE)」の
+        // 2 件で届ける。引用の行を流すと元の発言が重複して流れるので流さない。
+        val parent = userMessage(text = "original text", id = "parent")
+        val quote = ChatMessage(
             type = ChatMessage.REPLY_MESSAGE,
             reply = Reply(
                 threadParentId = "parent",
                 userLogin = "someoneelse",
                 userName = "SomeoneElse",
-                message = "😀 Kappa",
+                message = "original text",
             ),
             replyParent = parent,
         )
+        assertNull(DanmakuMessageConverter.convert(quote))
 
-        val result = DanmakuMessageConverter.convert(reply)!!
-
-        assertEquals("😀 Kappa", result.text)
-        assertEquals("", result.id)
-        assertTrue(!result.text.contains("SomeoneElse"))
-        val emote = result.emotes.single()
-        assertEquals(2, emote.start)
-        assertEquals(6, emote.endInclusive)
-        assertEquals("twitch:25", emote.key)
+        val body = userMessage(text = "@SomeoneElse reply body", id = "reply")
+        assertEquals("@SomeoneElse reply body", DanmakuMessageConverter.convert(body)!!.text)
     }
 
     @Test

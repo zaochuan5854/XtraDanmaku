@@ -54,6 +54,7 @@ import com.github.andreyasadchy.xtra.util.tokenPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -155,6 +156,12 @@ class ChatViewModel(
     val updateUserMessages = MutableSharedFlow<String>()
     val userEmotesUpdated = MutableSharedFlow<Unit>()
     val thirdPartyEmotesUpdated = MutableSharedFlow<Unit>()
+
+    /**
+     * 弾幕用。[onMessage] に届いたメッセージをそのまま流す。[newMessage] と違い、購読してもチャット欄の
+     * メッセージの間引き ([chatMessages] の上限処理) に影響しない。遅い購読者は古いものから捨てる。
+     */
+    val danmakuMessages = MutableSharedFlow<ChatMessage>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private var messageLimit = 600
     val chatMessages = mutableListOf<ChatMessage>()
@@ -1084,6 +1091,7 @@ class ChatViewModel(
     }
 
     suspend fun onMessage(message: ChatMessage) {
+        danmakuMessages.tryEmit(message)
         synchronized(chatMessages) {
             chatMessages.add(message)
             val removeCount = if (chatMessages.size > messageLimit) {

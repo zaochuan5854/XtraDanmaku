@@ -10,13 +10,15 @@ import com.github.andreyasadchy.xtra.util.prefs
 import io.github.zaochuan5854.danmaku.DanmakuMessage
 import io.github.zaochuan5854.danmaku.DanmakuSession
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.OkHttpClient
 
 /**
  * プレーヤーと [DanmakuSession] をつなぐ。
  *
- * - [ChatViewModel.newMessage] (ライブのチャット受信) だけを変換して流す。
+ * - [ChatViewModel.danmakuMessages] (ライブのチャット受信) だけを変換して流す。
  * - ライブ以外・チャット無効・画面非表示・音声のみ・最小化・PiP (設定により) では描画を止める。
  * - [DanmakuPrefs.ENABLED] が false のときは供給元を止めて描画も止める。
  * - SharedPreferences の変更を監視して設定と有効状態を反映する。
@@ -156,20 +158,24 @@ class DanmakuController(
         val buttonVisible = live && prefs.getBoolean(DanmakuPrefs.BUTTON, DanmakuPrefs.DEFAULT_BUTTON)
         val viewModel = chatViewModel
 
-        if (enabled && live && viewModel != null) {
+        val hideInPip = prefs.getBoolean(DanmakuPrefs.HIDE_IN_PIP, DanmakuPrefs.DEFAULT_HIDE_IN_PIP)
+        val render = enabled && live && viewModel != null &&
+            screenVisible &&
+            !minimized &&
+            !audioOnly &&
+            !(inPictureInPicture && hideInPip)
+        if (render) {
             if (startedViewModel !== viewModel) {
-                session.start(messagesFlow(viewModel))
+                session.start(messagesFlow(viewModel!!))
                 startedViewModel = viewModel
             }
-            val hideInPip = prefs.getBoolean(DanmakuPrefs.HIDE_IN_PIP, DanmakuPrefs.DEFAULT_HIDE_IN_PIP)
-            val render = screenVisible &&
-                !minimized &&
-                !audioOnly &&
-                !(inPictureInPicture && hideInPip)
-            applyRendering(render)
+            applyRendering(true)
         } else {
-            session.stop()
-            startedViewModel = null
+            // 描画しない間は購読もやめる (変換やエモート取得の無駄をなくす)。
+            if (startedViewModel != null) {
+                session.stop()
+                startedViewModel = null
+            }
             applyRendering(false)
         }
 
@@ -187,26 +193,51 @@ class DanmakuController(
         }
     }
 
-    private fun messagesFlow(viewModel: ChatViewModel): Flow<DanmakuMessage> =
-        viewModel.newMessage.mapNotNull { (chatMessage, _, _) ->
-            val localTwitchEmotes = synchronized(viewModel.localTwitchEmotes) {
-                viewModel.localTwitchEmotes.toList()
+    /**
+     * [ChatViewModel.danmakuMessages] を変換して流す。エモートの索引はエモート一覧が変わったとき
+     * ([ChatViewModel.thirdPartyEmotesUpdated]、または一覧の件数の変化) だけ作り直す。
+     */
+    private fun messagesFlow(viewModel: ChatViewModel): Flow<DanmakuMessage> = channelFlow {
+        val dirty = AtomicBoolean(true)
+        launch { viewModel.thirdPartyEmotesUpdated.collect { dirty.set(true) } }
+        var index = DanmakuEmoteIndex.EMPTY
+        var builtSizes = -1L
+        viewModel.danmakuMessages.collect { chatMessage ->
+            val sizes = emoteListSizes(viewModel)
+            if (dirty.getAndSet(false) || sizes != builtSizes) {
+                index = buildIndex(viewModel)
+                builtSizes = sizes
             }
-            val thirdPartyEmotes = synchronized(viewModel.thirdPartyEmotes) {
-                viewModel.thirdPartyEmotes.toList()
-            }
-            val personalEmoteSets = synchronized(viewModel.personalEmoteSets) {
-                viewModel.personalEmoteSets.mapValues { it.value.toList() }
-            }
-            val stvUsers = synchronized(viewModel.stvUsers) {
-                viewModel.stvUsers.toList()
-            }
-            DanmakuMessageConverter.convert(
+            val converted = DanmakuMessageConverter.convert(
                 message = chatMessage,
-                localTwitchEmotes = localTwitchEmotes,
-                thirdPartyEmotes = thirdPartyEmotes,
-                personalEmoteSets = personalEmoteSets,
-                stvUsers = stvUsers,
+                index = index,
+                personalEmoteSetIdOf = { userId ->
+                    synchronized(viewModel.stvUsers) {
+                        viewModel.stvUsers.find { it.userId == userId }?.emoteSetId
+                    }
+                },
             )
+            if (converted != null) send(converted)
         }
+    }
+
+    private fun emoteListSizes(viewModel: ChatViewModel): Long {
+        val local = synchronized(viewModel.localTwitchEmotes) { viewModel.localTwitchEmotes.size }
+        val thirdParty = synchronized(viewModel.thirdPartyEmotes) { viewModel.thirdPartyEmotes.size }
+        val personal = synchronized(viewModel.personalEmoteSets) { viewModel.personalEmoteSets.size }
+        return (local.toLong() shl 42) or (thirdParty.toLong() shl 21) or personal.toLong()
+    }
+
+    private fun buildIndex(viewModel: ChatViewModel): DanmakuEmoteIndex {
+        val localTwitchEmotes = synchronized(viewModel.localTwitchEmotes) {
+            viewModel.localTwitchEmotes.toList()
+        }
+        val thirdPartyEmotes = synchronized(viewModel.thirdPartyEmotes) {
+            viewModel.thirdPartyEmotes.toList()
+        }
+        val personalEmoteSets = synchronized(viewModel.personalEmoteSets) {
+            viewModel.personalEmoteSets.toMap()
+        }
+        return DanmakuEmoteIndex.build(localTwitchEmotes, thirdPartyEmotes, personalEmoteSets)
+    }
 }

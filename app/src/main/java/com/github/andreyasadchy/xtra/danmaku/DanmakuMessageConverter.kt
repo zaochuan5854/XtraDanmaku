@@ -15,53 +15,52 @@ import io.github.zaochuan5854.danmaku.DanmakuMessage
  */
 object DanmakuMessageConverter {
 
+    /** テスト・単発用。リストから索引を作って変換する。 */
     fun convert(
         message: ChatMessage,
         localTwitchEmotes: List<TwitchEmote> = emptyList(),
         thirdPartyEmotes: List<Emote> = emptyList(),
         personalEmoteSets: Map<String, List<Emote>> = emptyMap(),
         stvUsers: List<STVUser> = emptyList(),
+    ): DanmakuMessage? = convert(
+        message = message,
+        index = DanmakuEmoteIndex.build(localTwitchEmotes, thirdPartyEmotes, personalEmoteSets),
+        personalEmoteSetIdOf = { userId -> stvUsers.firstOrNull { it.userId == userId }?.emoteSetId },
+    )
+
+    /**
+     * [message] を変換する。流さないものは null。
+     *
+     * - 対象は本文のある通常のユーザーメッセージ ([ChatMessage.USER_MESSAGE]) だけ。
+     *   [ChatMessage.REPLY_MESSAGE] はチャット欄の「返信先の引用」の行で、返信の本文は別の
+     *   USER_MESSAGE として届くので流さない (流すと過去の発言が重複して流れる)。
+     * - [personalEmoteSetIdOf] は送信者のユーザー ID から 7TV 個人エモートセットの ID を返す。
+     */
+    fun convert(
+        message: ChatMessage,
+        index: DanmakuEmoteIndex,
+        personalEmoteSetIdOf: (String) -> String?,
     ): DanmakuMessage? {
-        val text: String
-        val emoteSource: ChatMessage
-        val bodyMessage: ChatMessage
-        when (message.type) {
-            ChatMessage.USER_MESSAGE -> {
-                if (!message.systemMsg.isNullOrBlank()) return null
-                val body = message.message
-                if (body.isNullOrBlank()) return null
-                text = body
-                emoteSource = message
-                bodyMessage = message
-            }
-            ChatMessage.REPLY_MESSAGE -> {
-                if (!message.systemMsg.isNullOrBlank()) return null
-                val body = message.reply?.message
-                if (body.isNullOrBlank()) return null
-                text = body
-                val parent = message.replyParent?.takeIf {
-                    it.type == ChatMessage.USER_MESSAGE && it.message == body
-                }
-                emoteSource = parent ?: message
-                bodyMessage = parent ?: message
-            }
-            else -> return null
-        }
+        if (message.type != ChatMessage.USER_MESSAGE) return null
+        if (!message.systemMsg.isNullOrBlank()) return null
+        val text = message.message
+        if (text.isNullOrBlank()) return null
 
         val codePointLength = text.codePointCount(0, text.length)
         if (codePointLength == 0) return null
 
         val twitchEmotes = convertTwitchEmotes(
             codePointLength = codePointLength,
-            messageEmotes = emoteSource.emotes,
-            localTwitchEmotes = localTwitchEmotes,
+            messageEmotes = message.emotes,
+            index = index,
         )
+        val personalEmotes = message.userId
+            ?.let(personalEmoteSetIdOf)
+            ?.let(index::personalSet)
         val thirdPartyEmotes = convertThirdPartyEmotes(
             text = text,
-            bodyMessage = bodyMessage,
-            personalEmoteSets = personalEmoteSets,
-            stvUsers = stvUsers,
-            thirdPartyEmotes = thirdPartyEmotes,
+            personalEmotes = personalEmotes,
+            index = index,
             occupied = twitchEmotes,
         )
 
@@ -76,7 +75,7 @@ object DanmakuMessageConverter {
     private fun convertTwitchEmotes(
         codePointLength: Int,
         messageEmotes: List<TwitchEmote>?,
-        localTwitchEmotes: List<TwitchEmote>,
+        index: DanmakuEmoteIndex,
     ): List<DanmakuEmote> {
         if (messageEmotes.isNullOrEmpty()) return emptyList()
         val candidates = mutableListOf<DanmakuEmote>()
@@ -87,7 +86,7 @@ object DanmakuMessageConverter {
             val start = emote.begin
             val end = emote.end.coerceAtMost(codePointLength - 1)
             if (start < 0 || start >= codePointLength || end < start) continue
-            val local = localTwitchEmotes.firstOrNull { it.id == id && it.localData == null }
+            val local = index.localTwitch(id)
             val url1x = emote.url1x?.takeIf { it.isNotBlank() }
                 ?: local?.url1x?.takeIf { it.isNotBlank() }
                 ?: continue
@@ -117,18 +116,11 @@ object DanmakuMessageConverter {
 
     private fun convertThirdPartyEmotes(
         text: String,
-        bodyMessage: ChatMessage,
-        personalEmoteSets: Map<String, List<Emote>>,
-        stvUsers: List<STVUser>,
-        thirdPartyEmotes: List<Emote>,
+        personalEmotes: Map<String, Emote>?,
+        index: DanmakuEmoteIndex,
         occupied: List<DanmakuEmote>,
     ): List<DanmakuEmote> {
-        if (thirdPartyEmotes.isEmpty() && personalEmoteSets.isEmpty()) return emptyList()
-        val personalEmotes = bodyMessage.userId?.let { userId ->
-            stvUsers.firstOrNull { it.userId == userId }?.emoteSetId?.let { setId ->
-                personalEmoteSets[setId]
-            }
-        }
+        if (index.thirdPartyIsEmpty && personalEmotes.isNullOrEmpty()) return emptyList()
         val result = mutableListOf<DanmakuEmote>()
         var utf16Offset = 0
         var codePointOffset = 0
@@ -143,8 +135,7 @@ object DanmakuMessageConverter {
                 val isOccupied = occupied.any { overlaps(start, endInclusive, it) } ||
                     result.any { overlaps(start, endInclusive, it) }
                 if (!isOccupied) {
-                    val emote = personalEmotes?.firstOrNull { it.name == word }
-                        ?: thirdPartyEmotes.firstOrNull { it.name == word }
+                    val emote = personalEmotes?.get(word) ?: index.thirdParty(word)
                     if (emote != null && emote.localData == null) {
                         val url1x = emote.url1x?.takeIf { it.isNotBlank() }
                         if (url1x != null) {
@@ -184,4 +175,50 @@ object DanmakuMessageConverter {
 
     private fun overlaps(start: Int, endInclusive: Int, other: DanmakuEmote): Boolean =
         start <= other.endInclusive && other.start <= endInclusive
+}
+
+/**
+ * エモートを名前・ID で引く索引。メッセージごとにエモート一覧 (7TV などで数千件になる) を
+ * 走査しないよう、一覧が変わったときだけ作り直す。作った後は読み取り専用なので、どのスレッドから読んでもよい。
+ * 同じ名前が複数あるときは、チャット欄 (`ChatAdapterUtils`) と同じく一覧で先に出てくる方を使う。
+ */
+class DanmakuEmoteIndex private constructor(
+    private val localTwitchById: Map<String, TwitchEmote>,
+    private val thirdPartyByName: Map<String, Emote>,
+    private val personalSets: Map<String, Map<String, Emote>>,
+) {
+    val thirdPartyIsEmpty: Boolean get() = thirdPartyByName.isEmpty()
+
+    fun localTwitch(id: String): TwitchEmote? = localTwitchById[id]
+
+    fun thirdParty(name: String): Emote? = thirdPartyByName[name]
+
+    fun personalSet(setId: String): Map<String, Emote>? = personalSets[setId]
+
+    companion object {
+        val EMPTY = DanmakuEmoteIndex(emptyMap(), emptyMap(), emptyMap())
+
+        fun build(
+            localTwitchEmotes: List<TwitchEmote>,
+            thirdPartyEmotes: List<Emote>,
+            personalEmoteSets: Map<String, List<Emote>>,
+        ): DanmakuEmoteIndex = DanmakuEmoteIndex(
+            localTwitchById = HashMap<String, TwitchEmote>().apply {
+                for (emote in localTwitchEmotes) {
+                    val id = emote.id ?: continue
+                    if (emote.localData == null) putIfAbsent(id, emote)
+                }
+            },
+            thirdPartyByName = byName(thirdPartyEmotes),
+            personalSets = personalEmoteSets.mapValues { (_, emotes) -> byName(emotes) },
+        )
+
+        private fun byName(emotes: List<Emote>): Map<String, Emote> =
+            HashMap<String, Emote>(emotes.size * 2).apply {
+                for (emote in emotes) {
+                    val name = emote.name ?: continue
+                    putIfAbsent(name, emote)
+                }
+            }
+    }
 }
