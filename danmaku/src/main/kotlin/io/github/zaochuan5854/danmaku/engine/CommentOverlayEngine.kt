@@ -384,7 +384,7 @@ class CommentOverlayEngine(
         }
     }
 
-    /** コメントを捨てる。textBitmap だけを解放し、エモート画像はキャッシュと共有なので触らない。 */
+    /** コメントを捨てる。文字の被覆率バッファだけをプールへ返し、エモート画像はキャッシュと共有なので触らない。 */
     private fun recycleTextBitmap(comment: RasterizedComment) {
         comment.textCoverage?.release()
     }
