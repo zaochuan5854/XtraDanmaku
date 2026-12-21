@@ -95,6 +95,114 @@ class TextCoverageTest {
     }
 
     @Test
+    fun interleaveWithBorderPlacesContentAndZeroesGarbageBorders() {
+        val border = 1
+        val width = 2
+        val height = 2
+        val fill = byteArrayOf(1, 2, 3, 4)
+        val outline = byteArrayOf(10, 20, 30, 40)
+        // 使い回しの配列に前の内容が残っている状況を再現する。
+        val out = ByteArray((width + 2 * border) * (height + 2 * border) * 2) { 0x7F }
+        CoverageInterleave.interleave(
+            fill = fill,
+            fillRowBytes = width,
+            outline = outline,
+            outlineRowBytes = width,
+            width = width,
+            height = height,
+            out = out,
+            border = border,
+        )
+        val expected = byteArrayOf(
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 1, 10, 2, 20, 0, 0,
+            0, 0, 3, 30, 4, 40, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+        )
+        assertArrayEquals(expected, out)
+    }
+
+    @Test
+    fun interleaveWithBorderValidatesPaddedOutputSize() {
+        val fill = byteArrayOf(1, 2)
+        val outline = byteArrayOf(3, 4)
+        val paddedBytes = (2 + 2 * 1) * (1 + 2 * 1) * 2
+        assertEquals(24, paddedBytes)
+        assertThrows(IllegalArgumentException::class.java) {
+            CoverageInterleave.interleave(
+                fill = fill,
+                fillRowBytes = 2,
+                outline = outline,
+                outlineRowBytes = 2,
+                width = 2,
+                height = 1,
+                out = ByteArray(paddedBytes - 1),
+                border = 1,
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CoverageInterleave.interleave(
+                fill = fill,
+                fillRowBytes = 2,
+                outline = outline,
+                outlineRowBytes = 2,
+                width = 2,
+                height = 1,
+                out = ByteArray(paddedBytes),
+                border = -1,
+            )
+        }
+        val out = ByteArray(paddedBytes) { 0x55 }
+        CoverageInterleave.interleave(
+            fill = fill,
+            fillRowBytes = 2,
+            outline = outline,
+            outlineRowBytes = 2,
+            width = 2,
+            height = 1,
+            out = out,
+            border = 1,
+        )
+        val expected = byteArrayOf(
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 1, 3, 2, 4, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+        )
+        assertArrayEquals(expected, out)
+
+        val fillBuffer = ByteBuffer.wrap(fill)
+        val outlineBuffer = ByteBuffer.wrap(outline)
+        assertThrows(IllegalArgumentException::class.java) {
+            CoverageInterleave.interleave(
+                fill = fillBuffer,
+                fillRowBytes = 2,
+                outline = outlineBuffer,
+                outlineRowBytes = 2,
+                width = 2,
+                height = 1,
+                out = ByteBuffer.allocate(paddedBytes - 1),
+                border = 1,
+            )
+        }
+        val outBuffer = ByteBuffer.allocate(paddedBytes)
+        CoverageInterleave.interleave(
+            fill = fillBuffer,
+            fillRowBytes = 2,
+            outline = outlineBuffer,
+            outlineRowBytes = 2,
+            width = 2,
+            height = 1,
+            out = outBuffer,
+            border = 1,
+        )
+        val actual = ByteArray(paddedBytes).also {
+            outBuffer.position(0)
+            outBuffer.get(it)
+        }
+        assertArrayEquals(expected, actual)
+    }
+
+    @Test
     fun poolReusesBufferAndLimitsRetention() {
         val pool = CoverageBufferPool(maxPooledBuffers = 2)
         val first = pool.acquire(64)
@@ -147,7 +255,10 @@ class TextCoverageTest {
         val coverage = TextCoverage.acquire(width = 4, height = 3, pool = pool)
         assertEquals(4, coverage.width)
         assertEquals(3, coverage.height)
-        assertEquals(24, coverage.buffer.limit())
+        assertEquals(TextCoverage.BORDER_PX, coverage.border)
+        assertEquals(6, coverage.strideWidth)
+        assertEquals(5, coverage.paddedHeight)
+        assertEquals(60, coverage.buffer.limit())
         assertTrue(coverage.buffer.isDirect)
         assertFalse(coverage.isReleased)
         assertEquals(0, pool.pooledCount)
@@ -160,9 +271,24 @@ class TextCoverageTest {
 
         val again = TextCoverage.acquire(width = 2, height = 3, pool = pool)
         assertSame(coverage.buffer, again.buffer)
-        assertEquals(12, again.buffer.limit())
+        assertEquals(4, again.strideWidth)
+        assertEquals(5, again.paddedHeight)
+        assertEquals(40, again.buffer.limit())
         assertEquals(0, again.buffer.position())
         again.release()
+    }
+
+    @Test
+    fun textCoverageBufferLimitIncludesBorder() {
+        val pool = CoverageBufferPool(maxPooledBuffers = 1)
+        val coverage = TextCoverage.acquire(width = 5, height = 4, pool = pool, border = 2)
+        assertEquals(5, coverage.width)
+        assertEquals(4, coverage.height)
+        assertEquals(2, coverage.border)
+        assertEquals(9, coverage.strideWidth)
+        assertEquals(8, coverage.paddedHeight)
+        assertEquals(9 * 8 * 2, coverage.buffer.limit())
+        coverage.release()
     }
 
     @Test
