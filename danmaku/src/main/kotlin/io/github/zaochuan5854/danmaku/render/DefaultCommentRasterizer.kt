@@ -8,7 +8,6 @@ import android.graphics.Typeface
 import io.github.zaochuan5854.danmaku.DanmakuMessage
 import java.io.File
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlinx.coroutines.async
@@ -65,8 +64,10 @@ class DefaultCommentRasterizer(
     // 塗り・縁取りの被覆率を描く使い回しの ALPHA_8 ビットマップ。
     private var fillScratch: Bitmap? = null
     private var strokeScratch: Bitmap? = null
-    private var fillTransferBuffer: ByteBuffer? = null
-    private var strokeTransferBuffer: ByteBuffer? = null
+    // ビットマップから画素を取り出す・RG8 に詰めるための使い回しの配列 (ヒープ)。
+    private var fillPixels = ByteArray(0)
+    private var strokePixels = ByteArray(0)
+    private var interleaved = ByteArray(0)
 
     private val items = ArrayList<LayoutItem>()
     private var itemCount = 0
@@ -260,29 +261,31 @@ class DefaultCommentRasterizer(
 
         val fillRowBytes = fill.rowBytes
         val strokeRowBytes = stroke.rowBytes
-        ensureTransferBuffers(fillRowBytes * fill.height, strokeRowBytes * stroke.height)
-        val fillBuffer = fillTransferBuffer!!
-        val strokeBuffer = strokeTransferBuffer!!
-        fillBuffer.clear()
-        fill.copyPixelsToBuffer(fillBuffer)
-        strokeBuffer.clear()
-        stroke.copyPixelsToBuffer(strokeBuffer)
+        // 使う行だけでよいが、copyPixelsToBuffer はビットマップ全体を写すので全体分を確保する。
+        val fillBytes = fillRowBytes * fill.height
+        val strokeBytes = strokeRowBytes * stroke.height
+        if (fillPixels.size < fillBytes) fillPixels = ByteArray(fillBytes)
+        if (strokePixels.size < strokeBytes) strokePixels = ByteArray(strokeBytes)
+        fill.copyPixelsToBuffer(ByteBuffer.wrap(fillPixels, 0, fillBytes))
+        stroke.copyPixelsToBuffer(ByteBuffer.wrap(strokePixels, 0, strokeBytes))
+
+        val outBytes = width * height * 2
+        if (interleaved.size < outBytes) interleaved = ByteArray(outBytes)
+        CoverageInterleave.interleave(
+            fill = fillPixels,
+            fillRowBytes = fillRowBytes,
+            outline = strokePixels,
+            outlineRowBytes = strokeRowBytes,
+            width = width,
+            height = height,
+            out = interleaved,
+        )
 
         val coverage = TextCoverage.acquire(width, height, sharedCoverageBufferPool)
-        try {
-            CoverageInterleave.interleave(
-                fill = fillBuffer,
-                fillRowBytes = fillRowBytes,
-                outline = strokeBuffer,
-                outlineRowBytes = strokeRowBytes,
-                width = width,
-                height = height,
-                out = coverage.buffer,
-            )
-        } catch (t: Throwable) {
-            coverage.release()
-            throw t
-        }
+        val buffer = coverage.buffer
+        buffer.position(0)
+        buffer.put(interleaved, 0, outBytes)
+        buffer.position(0)
         return coverage
     }
 
@@ -302,18 +305,6 @@ class DefaultCommentRasterizer(
         val scratchHeight = maxOf(height, oldHeight)
         fillScratch = Bitmap.createBitmap(scratchWidth, scratchHeight, Bitmap.Config.ALPHA_8)
         strokeScratch = Bitmap.createBitmap(scratchWidth, scratchHeight, Bitmap.Config.ALPHA_8)
-    }
-
-    private fun ensureTransferBuffers(fillBytes: Int, strokeBytes: Int) {
-        val existingFill = fillTransferBuffer
-        if (existingFill == null || existingFill.capacity() < fillBytes) {
-            fillTransferBuffer = ByteBuffer.allocateDirect(fillBytes).order(ByteOrder.nativeOrder())
-        }
-        val existingStroke = strokeTransferBuffer
-        if (existingStroke == null || existingStroke.capacity() < strokeBytes) {
-            strokeTransferBuffer =
-                ByteBuffer.allocateDirect(strokeBytes).order(ByteOrder.nativeOrder())
-        }
     }
 
     private suspend fun loadEmoteBitmaps(

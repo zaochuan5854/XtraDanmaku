@@ -112,8 +112,38 @@ internal val sharedCoverageBufferPool = CoverageBufferPool()
  *
  * 入力は行頭から [fillRowBytes] / [outlineRowBytes] バイトごとに行が並んでいる
  * (Bitmap の rowBytes の余白をそのまま含んでよい)。出力は行あたり `width * 2` バイト。
+ *
+ * 1 画素ずつ ByteBuffer の get / put を呼ぶと境界チェックで非常に遅い (実機で 1 件 40ms 以上) ので、
+ * 本体は配列どうしで詰める。
  */
 internal object CoverageInterleave {
+    /** 配列版 (ラスタライザが使う)。[out] の先頭 `width * height * 2` バイトに書く。 */
+    fun interleave(
+        fill: ByteArray,
+        fillRowBytes: Int,
+        outline: ByteArray,
+        outlineRowBytes: Int,
+        width: Int,
+        height: Int,
+        out: ByteArray,
+    ) {
+        validate(fill.size, fillRowBytes, outline.size, outlineRowBytes, width, height, out.size)
+        var o = 0
+        for (y in 0 until height) {
+            var f = y * fillRowBytes
+            var s = y * outlineRowBytes
+            val end = f + width
+            while (f < end) {
+                out[o] = fill[f]
+                out[o + 1] = outline[s]
+                o += 2
+                f++
+                s++
+            }
+        }
+    }
+
+    /** ByteBuffer 版。入力は position 0 から読み、[out] の position 0 から書く (position は変えない)。 */
     fun interleave(
         fill: ByteBuffer,
         fillRowBytes: Int,
@@ -122,6 +152,24 @@ internal object CoverageInterleave {
         width: Int,
         height: Int,
         out: ByteBuffer,
+    ) {
+        validate(fill.limit(), fillRowBytes, outline.limit(), outlineRowBytes, width, height, out.limit())
+        val fillArray = ByteArray(fill.limit()).also { fill.duplicate().apply { position(0) }.get(it) }
+        val outlineArray =
+            ByteArray(outline.limit()).also { outline.duplicate().apply { position(0) }.get(it) }
+        val outArray = ByteArray(width * height * 2)
+        interleave(fillArray, fillRowBytes, outlineArray, outlineRowBytes, width, height, outArray)
+        out.duplicate().apply { position(0) }.put(outArray)
+    }
+
+    private fun validate(
+        fillSize: Int,
+        fillRowBytes: Int,
+        outlineSize: Int,
+        outlineRowBytes: Int,
+        width: Int,
+        height: Int,
+        outSize: Int,
     ) {
         require(width > 0) { "width must be positive: $width" }
         require(height > 0) { "height must be positive: $height" }
@@ -132,21 +180,8 @@ internal object CoverageInterleave {
         val fillBytes = (height - 1) * fillRowBytes + width
         val outlineBytes = (height - 1) * outlineRowBytes + width
         val outBytes = width * height * 2
-        require(fill.limit() >= fillBytes) { "fill buffer too small: ${fill.limit()} < $fillBytes" }
-        require(outline.limit() >= outlineBytes) {
-            "outline buffer too small: ${outline.limit()} < $outlineBytes"
-        }
-        require(out.limit() >= outBytes) { "out buffer too small: ${out.limit()} < $outBytes" }
-
-        for (y in 0 until height) {
-            val fillRow = y * fillRowBytes
-            val outlineRow = y * outlineRowBytes
-            val outRow = y * width * 2
-            for (x in 0 until width) {
-                val outIndex = outRow + x * 2
-                out.put(outIndex, fill.get(fillRow + x))
-                out.put(outIndex + 1, outline.get(outlineRow + x))
-            }
-        }
+        require(fillSize >= fillBytes) { "fill buffer too small: $fillSize < $fillBytes" }
+        require(outlineSize >= outlineBytes) { "outline buffer too small: $outlineSize < $outlineBytes" }
+        require(outSize >= outBytes) { "out buffer too small: $outSize < $outBytes" }
     }
 }
