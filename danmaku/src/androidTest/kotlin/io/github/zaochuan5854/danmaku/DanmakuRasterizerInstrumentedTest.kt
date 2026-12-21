@@ -63,8 +63,21 @@ class DanmakuRasterizerInstrumentedTest {
             assertEquals(8, placement.image.height)
             assertTrue(placement.width > 0f)
             assertTrue(placement.height > 0f)
-            assertNotNull(gifComment.textBitmap)
-            gifComment.textBitmap?.recycle()
+            assertNotNull(gifComment.textCoverage)
+            val gifCoverage = gifComment.textCoverage!!
+            assertEquals(gifComment.width, gifCoverage.width)
+            assertEquals(gifComment.height, gifCoverage.height)
+            assertEquals(gifCoverage.width * gifCoverage.height * 2, gifCoverage.buffer.limit())
+            assertTrue(gifCoverage.buffer.isDirect)
+            var fillPixels = 0
+            var outlinePixels = 0
+            for (i in 0 until gifCoverage.buffer.limit() step 2) {
+                if ((gifCoverage.buffer.get(i).toInt() and 0xFF) > 0) fillPixels++
+                if ((gifCoverage.buffer.get(i + 1).toInt() and 0xFF) > 0) outlinePixels++
+            }
+            assertTrue("text fill coverage should be drawn", fillPixels > 0)
+            assertTrue("text outline coverage should be drawn", outlinePixels > 0)
+            gifCoverage.release()
 
             // 2. デコードできない画像はエモート名を文字で描く (エモート配置なし)。
             val brokenEmote = DanmakuEmote(
@@ -85,8 +98,8 @@ class DanmakuRasterizerInstrumentedTest {
             assertNotNull("Fallback text comment should rasterize", brokenComment)
             brokenComment!!
             assertTrue("Broken emote should fall back to text", brokenComment.emotes.isEmpty())
-            assertNotNull("Fallback comment should have a text bitmap", brokenComment.textBitmap)
-            brokenComment.textBitmap?.recycle()
+            assertNotNull("Fallback comment should have text coverage", brokenComment.textCoverage)
+            brokenComment.textCoverage?.release()
 
             assertEquals(2, server.requestCount)
         } finally {

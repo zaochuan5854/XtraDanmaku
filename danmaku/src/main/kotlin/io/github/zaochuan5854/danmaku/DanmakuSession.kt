@@ -84,7 +84,8 @@ class DanmakuSession(
     }
 
     /**
-     * 設定を反映する。不透明度と表示範囲はすぐに、それ以外は変更後に届いたコメントから反映する。
+     * 設定を反映する。不透明度・表示範囲・色はすぐに反映し (色は表示中のコメントにも付く)、
+     * それ以外は変更後に届いたコメントから反映する。
      */
     fun updateSettings(settings: DanmakuSettings) {
         if (released) return

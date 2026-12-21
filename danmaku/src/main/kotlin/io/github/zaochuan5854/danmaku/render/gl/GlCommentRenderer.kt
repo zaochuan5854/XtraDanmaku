@@ -32,6 +32,7 @@ import io.github.zaochuan5854.danmaku.render.LayerControlRenderer
 import io.github.zaochuan5854.danmaku.render.LowResolutionRenderer
 import io.github.zaochuan5854.danmaku.render.PresentationTimeRenderer
 import io.github.zaochuan5854.danmaku.render.RasterizedComment
+import io.github.zaochuan5854.danmaku.render.TextCoverage
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -53,12 +54,13 @@ import kotlin.math.roundToInt
  *   [LayerControlRenderer] で制御する。コメント 0 件の間はレイヤーを隠す。
  *
  * 描画はインスタンス描画でバッチ化する:
- * - 文字ビットマップはコメントアトラス (棚詰めページ) に置き、周囲に透明な余白を取る。
- *   ページに入らない長いコメントは専用テクスチャにする。空になったページは削除する。
- * - エモート画像はキーごとに固定マスのエモートアトラスへ 1 回だけアップロードし、
+ * - 文字の被覆率 (RG8: R = 塗り、G = 縁取り) はコメントアトラス (棚詰めページ) に置き、周囲に透明な余白を取る。
+ *   ページ幅に入らない長いコメントはタイルに分けて同じアトラスに置き、隣のタイルの実画素を余白列へ写して
+ *   継ぎ目が見えないようにする。空になったページは削除する。色はシェーダの uniform で適用する。
+ * - エモート画像はキーごとに固定マスのエモートアトラス (RGBA) へ 1 回だけアップロードし、
  *   参照数が 0 のものから LRU で追い出す。表示中のコメントが使うものは消さない。
  * - 1 インスタンス = 1 四角形。テクスチャ (ページ) ごとに glDrawArraysInstanced 1 回で描く。
- *   インスタンスデータは追加・削除のときだけ更新する。
+ *   インスタンスデータは追加・削除のときだけ更新する。文字とエモートでシェーダプログラムを分ける。
  * - 移動は頂点シェーダで行い、毎フレーム渡すのは基準時刻からの相対時刻 1 個だけ。
  *   基準が古くなったら全インスタンスの時刻を書き直す。
  *
@@ -119,13 +121,28 @@ class GlCommentRenderer(
 
     private var glResourcesCreated: Boolean = false
     private var glResourcesFailed: Boolean = false
-    private var programId: Int = 0
+    private var textProgramId: Int = 0
+    private var emoteProgramId: Int = 0
     private var quadVboId: Int = 0
-    private var timeLocation: Int = -1
-    private var viewportLocation: Int = -1
-    private var textureLocation: Int = -1
-    private var viewportUniformWidth: Int = -1
-    private var viewportUniformHeight: Int = -1
+    private var textTimeLocation: Int = -1
+    private var textViewportLocation: Int = -1
+    private var textTextureLocation: Int = -1
+    private var fillColorLocation: Int = -1
+    private var outlineColorLocation: Int = -1
+    private var emoteTimeLocation: Int = -1
+    private var emoteViewportLocation: Int = -1
+    private var emoteTextureLocation: Int = -1
+
+    // 文字と縁取りの色 (RGB、不透明)。シェーダに渡す。
+    private var fillColorR: Float = 1f
+    private var fillColorG: Float = 1f
+    private var fillColorB: Float = 1f
+    private var outlineColorR: Float = 0f
+    private var outlineColorG: Float = 0f
+    private var outlineColorB: Float = 0f
+
+    // デバッグビルドのアトラス統計ログ (10 秒ごと)。
+    private var lastAtlasStatsLogNanos: Long = 0L
 
     private var requestedFps: Float? = null
 
@@ -167,6 +184,9 @@ class GlCommentRenderer(
     private var uploadFloatBuffer: FloatBuffer? = null
     private val emoteUploadPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var zeroUploadBuffer: ByteBuffer? = null
+    private var emoteCellBitmap: Bitmap? = null
+    private var emoteCellCanvas: Canvas? = null
+    private val emoteDstRect = RectF()
 
     private class DrawPage(
         val kind: Kind,
@@ -175,7 +195,7 @@ class GlCommentRenderer(
         val vboId: Int,
         val allocator: ShelfAllocator?,
     ) {
-        enum class Kind { COMMENT_ATLAS, COMMENT_DEDICATED, EMOTE }
+        enum class Kind { COMMENT_ATLAS, EMOTE }
 
         val instances = InstanceList(INITIAL_PAGE_INSTANCE_CAPACITY)
         var gpuCapacity: Int = 0
@@ -412,11 +432,11 @@ class GlCommentRenderer(
 
     override fun addComment(slot: Int, comment: RasterizedComment, motion: CommentMotion) {
         if (isReleased()) {
-            comment.textBitmap?.recycle()
+            comment.textCoverage?.release()
             return
         }
         if (slot < 0) {
-            comment.textBitmap?.recycle()
+            comment.textCoverage?.release()
             return
         }
         prepare()
@@ -473,16 +493,10 @@ class GlCommentRenderer(
             }
         }
         if (hasInstances) {
-            GLES30.glUseProgram(programId)
             // 座標 (CommentMotion) は SurfaceView の論理サイズ、バッファは低解像度なら縮小されている。
             // uViewport には論理サイズを渡し、glViewport はバッファ全体にする (表示側で拡大される)。
             val uniformWidth = if (logicalWidth > 0) logicalWidth else viewportWidth
             val uniformHeight = if (logicalHeight > 0) logicalHeight else viewportHeight
-            if (viewportUniformWidth != uniformWidth || viewportUniformHeight != uniformHeight) {
-                GLES30.glUniform2f(viewportLocation, uniformWidth.toFloat(), uniformHeight.toFloat())
-                viewportUniformWidth = uniformWidth
-                viewportUniformHeight = uniformHeight
-            }
             // 表示範囲 (%) より下には描かない。バッファ座標は左下原点なので上端から切り取る。
             val clipHeight = visibleHeightPx
             if (clipHeight > 0 && clipHeight < uniformHeight) {
@@ -498,11 +512,30 @@ class GlCommentRenderer(
                     scaledClipHeight,
                 )
             }
-            GLES30.glUniform1f(timeLocation, timeBase.relative(frameSec))
+            val relativeTime = timeBase.relative(frameSec)
+            val textProgram = textProgramId
+            val emoteProgram = emoteProgramId
+            GLES30.glUseProgram(textProgram)
+            GLES30.glUniform2f(textViewportLocation, uniformWidth.toFloat(), uniformHeight.toFloat())
+            GLES30.glUniform1f(textTimeLocation, relativeTime)
+            GLES30.glUniform3f(fillColorLocation, fillColorR, fillColorG, fillColorB)
+            GLES30.glUniform3f(outlineColorLocation, outlineColorR, outlineColorG, outlineColorB)
+            GLES30.glUseProgram(emoteProgram)
+            GLES30.glUniform2f(emoteViewportLocation, uniformWidth.toFloat(), uniformHeight.toFloat())
+            GLES30.glUniform1f(emoteTimeLocation, relativeTime)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+
+            var boundProgram = 0
             for (i in pages.indices) {
                 val page = pages[i]
                 val count = page.instances.count
                 if (count <= 0) continue
+                val program =
+                    if (page.kind == DrawPage.Kind.COMMENT_ATLAS) textProgram else emoteProgram
+                if (program != boundProgram) {
+                    GLES30.glUseProgram(program)
+                    boundProgram = program
+                }
                 if (page.needsFullUpload) {
                     uploadAllInstances(page)
                 }
@@ -514,7 +547,10 @@ class GlCommentRenderer(
             GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
         }
 
-        if (debuggable) checkGlError("drawFrame")
+        if (debuggable) {
+            checkGlError("drawFrame")
+            logAtlasStatsIfDue(frameTimeNanos)
+        }
         val presentationTime = presentationTimeForSwap
         if (presentationTime != NO_PRESENTATION_TIME && presentationTimeSupported) {
             if (!EGLExt.eglPresentationTimeANDROID(eglDisplay, surface, presentationTime)) {
@@ -552,6 +588,16 @@ class GlCommentRenderer(
         windowSurface?.let { applyFrameRate(it, fps) }
     }
 
+    override fun setTextColors(textArgb: Int, outlineArgb: Int) {
+        if (isReleased()) return
+        fillColorR = ((textArgb shr 16) and 0xFF) / 255f
+        fillColorG = ((textArgb shr 8) and 0xFF) / 255f
+        fillColorB = (textArgb and 0xFF) / 255f
+        outlineColorR = ((outlineArgb shr 16) and 0xFF) / 255f
+        outlineColorG = ((outlineArgb shr 8) and 0xFF) / 255f
+        outlineColorB = (outlineArgb and 0xFF) / 255f
+    }
+
     override fun release() {
         ensureEngineThread()
         synchronized(lock) {
@@ -571,9 +617,13 @@ class GlCommentRenderer(
                 deleteGlObjectNow(BUFFER, page.vboId)
                 deleteGlObjectNow(VAO, page.vaoId)
             }
-            if (programId != 0) {
-                GLES30.glDeleteProgram(programId)
-                programId = 0
+            if (textProgramId != 0) {
+                GLES30.glDeleteProgram(textProgramId)
+                textProgramId = 0
+            }
+            if (emoteProgramId != 0) {
+                GLES30.glDeleteProgram(emoteProgramId)
+                emoteProgramId = 0
             }
             deleteGlObjectNow(BUFFER, quadVboId)
             quadVboId = 0
@@ -615,13 +665,23 @@ class GlCommentRenderer(
         contextCurrent = false
         glResourcesCreated = false
         glResourcesFailed = false
-        timeLocation = -1
-        viewportLocation = -1
-        textureLocation = -1
-        viewportUniformWidth = -1
-        viewportUniformHeight = -1
+        textProgramId = 0
+        emoteProgramId = 0
+        textTimeLocation = -1
+        textViewportLocation = -1
+        textTextureLocation = -1
+        fillColorLocation = -1
+        outlineColorLocation = -1
+        emoteTimeLocation = -1
+        emoteViewportLocation = -1
+        emoteTextureLocation = -1
+        lastAtlasStatsLogNanos = 0L
         uploadBuffer = null
         uploadFloatBuffer = null
+        zeroUploadBuffer = null
+        emoteCellCanvas = null
+        emoteCellBitmap?.let { if (!it.isRecycled) it.recycle() }
+        emoteCellBitmap = null
 
         val waiter: CountDownLatch?
         synchronized(lock) {
@@ -651,6 +711,42 @@ class GlCommentRenderer(
     // ---------------------------------------------------------------------
     // エンジンスレッド側の処理
     // ---------------------------------------------------------------------
+
+    /**
+     * デバッグビルドで、フレームループが回っている間に 10 秒ごとにアトラスの利用状況を logcat に出す。
+     * 毎フレームの処理は時刻の比較だけで、文字列は出力するときだけ作る。
+     */
+    private fun logAtlasStatsIfDue(frameTimeNanos: Long) {
+        val last = lastAtlasStatsLogNanos
+        if (last == 0L) {
+            lastAtlasStatsLogNanos = frameTimeNanos
+            return
+        }
+        if (frameTimeNanos - last < ATLAS_STATS_INTERVAL_NANOS) return
+        lastAtlasStatsLogNanos = frameTimeNanos
+        var totalRegions = 0
+        var totalFreeRects = 0
+        for (i in commentAtlasPages.indices) {
+            val allocator = commentAtlasPages[i].allocator ?: continue
+            totalRegions += allocator.usedCount
+            totalFreeRects += allocator.freeRectCount
+        }
+        val sb = StringBuilder(128)
+        sb.append("atlas textPages=").append(commentAtlasPages.size)
+        sb.append(" emotePages=").append(emotePages.size)
+        sb.append(" regions=").append(totalRegions)
+        sb.append(" freeRects=").append(totalFreeRects)
+        sb.append(" textUsed=[")
+        for (i in commentAtlasPages.indices) {
+            if (i > 0) sb.append(", ")
+            val allocator = commentAtlasPages[i].allocator ?: continue
+            val tenths = (allocator.usedAreaRatio * 1000f).roundToInt()
+            sb.append(tenths / 10).append('.').append(tenths % 10).append("%/free=")
+            sb.append(allocator.freeRectCount)
+        }
+        sb.append(']')
+        Log.i(TAG, sb.toString())
+    }
 
     private fun ensureEngineThread() {
         if (engineThreadRecorded) return
@@ -867,37 +963,31 @@ class GlCommentRenderer(
     private fun ensureGlResources() {
         if (glResourcesCreated || glResourcesFailed) return
 
-        val vertexShader = compileShader(GLES30.GL_VERTEX_SHADER, VERTEX_SHADER_SOURCE)
-        val fragmentShader = compileShader(GLES30.GL_FRAGMENT_SHADER, FRAGMENT_SHADER_SOURCE)
-        if (vertexShader == 0 || fragmentShader == 0) {
-            if (vertexShader != 0) GLES30.glDeleteShader(vertexShader)
-            if (fragmentShader != 0) GLES30.glDeleteShader(fragmentShader)
+        val textProgram = createProgram(TEXT_FRAGMENT_SHADER_SOURCE)
+        val emoteProgram = createProgram(EMOTE_FRAGMENT_SHADER_SOURCE)
+        if (textProgram == 0 || emoteProgram == 0) {
+            if (textProgram != 0) GLES30.glDeleteProgram(textProgram)
+            if (emoteProgram != 0) GLES30.glDeleteProgram(emoteProgram)
             glResourcesFailed = true
             return
         }
-        val program = GLES30.glCreateProgram()
-        GLES30.glAttachShader(program, vertexShader)
-        GLES30.glAttachShader(program, fragmentShader)
-        GLES30.glLinkProgram(program)
-        val status = IntArray(1)
-        GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, status, 0)
-        GLES30.glDetachShader(program, vertexShader)
-        GLES30.glDetachShader(program, fragmentShader)
-        GLES30.glDeleteShader(vertexShader)
-        GLES30.glDeleteShader(fragmentShader)
-        if (status[0] == 0) {
-            Log.e(TAG, "Program link failed: ${GLES30.glGetProgramInfoLog(program)}")
-            GLES30.glDeleteProgram(program)
-            glResourcesFailed = true
-            return
+        textProgramId = textProgram
+        emoteProgramId = emoteProgram
+        textTimeLocation = GLES30.glGetUniformLocation(textProgram, "uTime")
+        textViewportLocation = GLES30.glGetUniformLocation(textProgram, "uViewport")
+        textTextureLocation = GLES30.glGetUniformLocation(textProgram, "uTex")
+        fillColorLocation = GLES30.glGetUniformLocation(textProgram, "uFillColor")
+        outlineColorLocation = GLES30.glGetUniformLocation(textProgram, "uOutlineColor")
+        GLES30.glUseProgram(textProgram)
+        if (textTextureLocation >= 0) {
+            GLES30.glUniform1i(textTextureLocation, 0)
         }
-        programId = program
-        timeLocation = GLES30.glGetUniformLocation(program, "uTime")
-        viewportLocation = GLES30.glGetUniformLocation(program, "uViewport")
-        textureLocation = GLES30.glGetUniformLocation(program, "uTex")
-        GLES30.glUseProgram(programId)
-        if (textureLocation >= 0) {
-            GLES30.glUniform1i(textureLocation, 0)
+        emoteTimeLocation = GLES30.glGetUniformLocation(emoteProgram, "uTime")
+        emoteViewportLocation = GLES30.glGetUniformLocation(emoteProgram, "uViewport")
+        emoteTextureLocation = GLES30.glGetUniformLocation(emoteProgram, "uTex")
+        GLES30.glUseProgram(emoteProgram)
+        if (emoteTextureLocation >= 0) {
+            GLES30.glUniform1i(emoteTextureLocation, 0)
         }
         GLES30.glUseProgram(0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -931,6 +1021,11 @@ class GlCommentRenderer(
             cellSizePx = cellSize,
             paddingPx = ATLAS_PADDING,
         )
+        emoteCellCanvas = null
+        emoteCellBitmap?.let { if (!it.isRecycled) it.recycle() }
+        val cellBitmap = Bitmap.createBitmap(cellSize, cellSize, Bitmap.Config.ARGB_8888)
+        emoteCellBitmap = cellBitmap
+        emoteCellCanvas = Canvas(cellBitmap)
 
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -940,6 +1035,33 @@ class GlCommentRenderer(
 
         if (debuggable) checkGlError("ensureGlResources")
         glResourcesCreated = true
+    }
+
+    /** 頂点シェーダと [fragmentSource] をリンクしたプログラムを作る。失敗したら 0。 */
+    private fun createProgram(fragmentSource: String): Int {
+        val vertexShader = compileShader(GLES30.GL_VERTEX_SHADER, VERTEX_SHADER_SOURCE)
+        val fragmentShader = compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentSource)
+        if (vertexShader == 0 || fragmentShader == 0) {
+            if (vertexShader != 0) GLES30.glDeleteShader(vertexShader)
+            if (fragmentShader != 0) GLES30.glDeleteShader(fragmentShader)
+            return 0
+        }
+        val program = GLES30.glCreateProgram()
+        GLES30.glAttachShader(program, vertexShader)
+        GLES30.glAttachShader(program, fragmentShader)
+        GLES30.glLinkProgram(program)
+        val status = IntArray(1)
+        GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, status, 0)
+        GLES30.glDetachShader(program, vertexShader)
+        GLES30.glDetachShader(program, fragmentShader)
+        GLES30.glDeleteShader(vertexShader)
+        GLES30.glDeleteShader(fragmentShader)
+        if (status[0] == 0) {
+            Log.e(TAG, "Program link failed: ${GLES30.glGetProgramInfoLog(program)}")
+            GLES30.glDeleteProgram(program)
+            return 0
+        }
+        return program
     }
 
     private fun compileShader(type: Int, source: String): Int {
@@ -974,47 +1096,55 @@ class GlCommentRenderer(
         }
 
         val emoteCount = comment.emotes.size
-        val slotHandleIds = IntArray(1 + emoteCount)
+        val coverage = comment.textCoverage
+        val maxTileWidth = (pageSize - 2 * ATLAS_PADDING).coerceAtLeast(1)
+        val maxTileHeight = (pageSize - 2 * ATLAS_PADDING).coerceAtLeast(1)
+        val canDrawText = coverage != null &&
+            coverage.width > 0 &&
+            coverage.height > 0 &&
+            coverage.height <= maxTileHeight
+        val tiles: List<AtlasTiling.Tile> =
+            if (coverage != null && canDrawText) {
+                AtlasTiling.split(coverage.width, maxTileWidth)
+            } else {
+                emptyList()
+            }
+        val slotHandleIds = IntArray(tiles.size + emoteCount)
         var slotHandleCount = 0
 
-        val bitmap = comment.textBitmap
-        if (bitmap != null) {
-            val w = bitmap.width
-            val h = bitmap.height
-            if (w <= 0 || h <= 0 || w > maxTextureSize || h > maxTextureSize) {
-                bitmap.recycle()
-            } else {
-                fillCommonInstanceFields(motion)
-                instanceScratch[InstanceList.OFFSET_DX] = 0f
-                instanceScratch[InstanceList.OFFSET_DY] = 0f
-                instanceScratch[InstanceList.OFFSET_WIDTH] = w.toFloat()
-                instanceScratch[InstanceList.OFFSET_HEIGHT] = h.toFloat()
-
-                val paddedWidth = w + 2 * ATLAS_PADDING
-                val paddedHeight = h + 2 * ATLAS_PADDING
-                if (paddedWidth <= pageSize && paddedHeight <= pageSize) {
-                    var page: DrawPage? = null
-                    var region: ShelfAllocator.Region? = null
-                    for (i in commentAtlasPages.indices) {
-                        val candidate = commentAtlasPages[i]
-                        val allocated = candidate.allocator!!.allocate(w, h)
-                        if (allocated != null) {
-                            page = candidate
-                            region = allocated
-                            break
+        if (coverage != null) {
+            try {
+                if (canDrawText) {
+                    fillCommonInstanceFields(motion)
+                    val pageWidth = pageSize.toFloat()
+                    for (tile in tiles) {
+                        var page: DrawPage? = null
+                        var region: ShelfAllocator.Region? = null
+                        for (i in commentAtlasPages.indices) {
+                            val candidate = commentAtlasPages[i]
+                            val allocated = candidate.allocator!!.allocate(tile.width, coverage.height)
+                            if (allocated != null) {
+                                page = candidate
+                                region = allocated
+                                break
+                            }
                         }
-                    }
-                    if (page == null) {
-                        val created = createCommentAtlasPage()
-                        val allocated = created.allocator!!.allocate(w, h)
-                        if (allocated != null) {
-                            page = created
-                            region = allocated
+                        if (page == null) {
+                            val created = createCommentAtlasPage()
+                            val allocated = created.allocator!!.allocate(tile.width, coverage.height)
+                            if (allocated != null) {
+                                page = created
+                                region = allocated
+                            } else {
+                                deletePage(created)
+                            }
                         }
-                    }
-                    if (page != null && region != null) {
-                        uploadTextRegion(page, region, bitmap)
-                        val pageWidth = pageSize.toFloat()
+                        if (page == null || region == null) continue
+                        uploadTextTile(page, region, coverage, tile.x, tile.width)
+                        instanceScratch[InstanceList.OFFSET_DX] = tile.x.toFloat()
+                        instanceScratch[InstanceList.OFFSET_DY] = 0f
+                        instanceScratch[InstanceList.OFFSET_WIDTH] = tile.width.toFloat()
+                        instanceScratch[InstanceList.OFFSET_HEIGHT] = coverage.height.toFloat()
                         instanceScratch[InstanceList.OFFSET_U0] = region.x / pageWidth
                         instanceScratch[InstanceList.OFFSET_V0] = region.y / pageWidth
                         instanceScratch[InstanceList.OFFSET_U1] = (region.x + region.width) / pageWidth
@@ -1026,27 +1156,13 @@ class GlCommentRenderer(
                         handleKey[handle] = null
                         handleRegion[handle] = region
                         onInstanceAdded(page, index)
-                        slotHandleIds[slotHandleCount++] = handle
-                    } else {
-                        bitmap.recycle()
+                        if (slotHandleCount < slotHandleIds.size) {
+                            slotHandleIds[slotHandleCount++] = handle
+                        }
                     }
-                } else {
-                    // ページに入らない長いコメントは専用テクスチャにする。
-                    val textureId = createDedicatedTexture(bitmap)
-                    val page = createDrawPage(DrawPage.Kind.COMMENT_DEDICATED, textureId, null)
-                    instanceScratch[InstanceList.OFFSET_U0] = 0f
-                    instanceScratch[InstanceList.OFFSET_V0] = 0f
-                    instanceScratch[InstanceList.OFFSET_U1] = 1f
-                    instanceScratch[InstanceList.OFFSET_V1] = 1f
-                    val handle = allocateHandle()
-                    val index = page.instances.add(instanceScratch, handle)
-                    handlePage[handle] = page
-                    handleIndex[handle] = index
-                    handleKey[handle] = null
-                    handleRegion[handle] = null
-                    onInstanceAdded(page, index)
-                    slotHandleIds[slotHandleCount++] = handle
                 }
+            } finally {
+                coverage.release()
             }
         }
 
@@ -1076,7 +1192,7 @@ class GlCommentRenderer(
         val pageIndex = cell / state.cellsPerPage
 
         while (emotePages.size <= pageIndex) {
-            val textureId = createEmptyPageTexture(pageSize)
+            val textureId = createEmptyPageTexture(pageSize, DrawPage.Kind.EMOTE)
             val page = createDrawPage(DrawPage.Kind.EMOTE, textureId, null)
             emotePages.add(page)
         }
@@ -1189,6 +1305,7 @@ class GlCommentRenderer(
         resetCommentState()
         emoteAtlasState?.clear()
         timeBase.reset()
+        lastAtlasStatsLogNanos = 0L
     }
 
     private fun resetCommentState() {
@@ -1250,7 +1367,7 @@ class GlCommentRenderer(
     // ---------------------------------------------------------------------
 
     private fun createCommentAtlasPage(): DrawPage {
-        val textureId = createEmptyPageTexture(pageSize)
+        val textureId = createEmptyPageTexture(pageSize, DrawPage.Kind.COMMENT_ATLAS)
         val allocator = ShelfAllocator(pageSize, pageSize, ATLAS_PADDING)
         val page = createDrawPage(DrawPage.Kind.COMMENT_ATLAS, textureId, allocator)
         commentAtlasPages.add(page)
@@ -1297,32 +1414,34 @@ class GlCommentRenderer(
         return page
     }
 
-    private fun createEmptyPageTexture(size: Int): Int {
+    private fun createEmptyPageTexture(size: Int, kind: DrawPage.Kind): Int {
         val id = nextTextureId()
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id)
         configureTexture()
-        GLES30.glTexImage2D(
-            GLES30.GL_TEXTURE_2D,
-            0,
-            GLES30.GL_RGBA8,
-            size,
-            size,
-            0,
-            GLES30.GL_RGBA,
-            GLES30.GL_UNSIGNED_BYTE,
-            null,
-        )
-        return id
-    }
-
-    private fun createDedicatedTexture(bitmap: Bitmap): Int {
-        val id = nextTextureId()
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id)
-        configureTexture()
-        try {
-            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
-        } finally {
-            bitmap.recycle()
+        if (kind == DrawPage.Kind.COMMENT_ATLAS) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D,
+                0,
+                GLES30.GL_RG8,
+                size,
+                size,
+                0,
+                GLES30.GL_RG,
+                GLES30.GL_UNSIGNED_BYTE,
+                null,
+            )
+        } else {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D,
+                0,
+                GLES30.GL_RGBA8,
+                size,
+                size,
+                0,
+                GLES30.GL_RGBA,
+                GLES30.GL_UNSIGNED_BYTE,
+                null,
+            )
         }
         return id
     }
@@ -1334,14 +1453,51 @@ class GlCommentRenderer(
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
     }
 
-    private fun uploadTextRegion(page: DrawPage, region: ShelfAllocator.Region, bitmap: Bitmap) {
+    /**
+     * RG8 の文字アトラスへ、[coverage] のうち [tileX] から [tileWidth] 列を書き込む。
+     * 左右の余白列には隣のタイルの実画素を写し、コメントの外側の端と上下の余白は透明のままにする。
+     */
+    private fun uploadTextTile(
+        page: DrawPage,
+        region: ShelfAllocator.Region,
+        coverage: TextCoverage,
+        tileX: Int,
+        tileWidth: Int,
+    ) {
+        val neighbors = AtlasTiling.neighborPadding(
+            tileX = tileX,
+            tileWidth = tileWidth,
+            commentWidth = coverage.width,
+            padding = ATLAS_PADDING,
+        )
+        val sourceX = tileX - neighbors.left
+        val uploadWidth = neighbors.left + tileWidth + neighbors.right
+        val buffer = coverage.buffer
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, page.textureId)
+        clearPadding(page, region)
+        buffer.position(0)
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, RG8_BYTES_PER_PIXEL)
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, coverage.width)
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, sourceX)
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, 0)
         try {
-            GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, region.x, region.y, bitmap)
+            GLES30.glTexSubImage2D(
+                GLES30.GL_TEXTURE_2D,
+                0,
+                region.x - neighbors.left,
+                region.y,
+                uploadWidth,
+                coverage.height,
+                GLES30.GL_RG,
+                GLES30.GL_UNSIGNED_BYTE,
+                buffer,
+            )
         } finally {
-            bitmap.recycle()
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0)
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, 0)
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, 0)
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
         }
-        clearPadding(region)
     }
 
     /**
@@ -1349,21 +1505,28 @@ class GlCommentRenderer(
      * 余白付きのビットマップを作り直すとコメントごとに CPU でのコピーとメモリ確保が起きるので、
      * 細長い 4 本をゼロのバッファから直接書く。
      */
-    private fun clearPadding(region: ShelfAllocator.Region) {
+    private fun clearPadding(page: DrawPage, region: ShelfAllocator.Region) {
         val p = ATLAS_PADDING
         if (p <= 0) return
+        val isText = page.kind == DrawPage.Kind.COMMENT_ATLAS
+        val format = if (isText) GLES30.GL_RG else GLES30.GL_RGBA
+        val bytesPerPixel = if (isText) RG8_BYTES_PER_PIXEL else BYTES_PER_PIXEL
         val outerW = region.width + 2 * p
-        val zeros = zeroBuffer(maxOf(outerW, region.height) * p * BYTES_PER_PIXEL)
+        val zeros = zeroBuffer(maxOf(outerW, region.height) * p * bytesPerPixel)
         val target = GLES30.GL_TEXTURE_2D
-        val format = GLES30.GL_RGBA
         val type = GLES30.GL_UNSIGNED_BYTE
-        GLES30.glTexSubImage2D(target, 0, region.x - p, region.y - p, outerW, p, format, type, zeros)
-        zeros.position(0)
-        GLES30.glTexSubImage2D(target, 0, region.x - p, region.y + region.height, outerW, p, format, type, zeros)
-        zeros.position(0)
-        GLES30.glTexSubImage2D(target, 0, region.x - p, region.y, p, region.height, format, type, zeros)
-        zeros.position(0)
-        GLES30.glTexSubImage2D(target, 0, region.x + region.width, region.y, p, region.height, format, type, zeros)
+        if (isText) GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, RG8_BYTES_PER_PIXEL)
+        try {
+            GLES30.glTexSubImage2D(target, 0, region.x - p, region.y - p, outerW, p, format, type, zeros)
+            zeros.position(0)
+            GLES30.glTexSubImage2D(target, 0, region.x - p, region.y + region.height, outerW, p, format, type, zeros)
+            zeros.position(0)
+            GLES30.glTexSubImage2D(target, 0, region.x - p, region.y, p, region.height, format, type, zeros)
+            zeros.position(0)
+            GLES30.glTexSubImage2D(target, 0, region.x + region.width, region.y, p, region.height, format, type, zeros)
+        } finally {
+            if (isText) GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
+        }
     }
 
     private fun zeroBuffer(bytes: Int): ByteBuffer {
@@ -1397,15 +1560,17 @@ class GlCommentRenderer(
         val dstW = max(1, (srcW * scale).toInt()).coerceAtMost(inner)
         val dstH = max(1, (srcH * scale).toInt()).coerceAtMost(inner)
 
-        val cellBitmap = Bitmap.createBitmap(cellSize, cellSize, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(cellBitmap)
-        val dstRect = RectF(
+        val cellBitmap = ensureEmoteCellScratch(cellSize)
+        val canvas = emoteCellCanvas!!
+        // 前の画像が残らないよう消してから描く。
+        cellBitmap.eraseColor(0)
+        emoteDstRect.set(
             padding.toFloat(),
             padding.toFloat(),
             (padding + dstW).toFloat(),
             (padding + dstH).toFloat(),
         )
-        canvas.drawBitmap(source, null, dstRect, emoteUploadPaint)
+        canvas.drawBitmap(source, null, emoteDstRect, emoteUploadPaint)
 
         val local = cellIndex % state.cellsPerPage
         val col = local % state.cellsPerRow
@@ -1414,11 +1579,7 @@ class GlCommentRenderer(
         val cellY = row * cellSize
 
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, page.textureId)
-        try {
-            GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, cellX, cellY, cellBitmap)
-        } finally {
-            cellBitmap.recycle()
-        }
+        GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, cellX, cellY, cellBitmap)
 
         val pageExtent = state.pageSizePx.toFloat()
         state.setUv(
@@ -1428,6 +1589,23 @@ class GlCommentRenderer(
             (cellX + padding + dstW) / pageExtent,
             (cellY + padding + dstH) / pageExtent,
         )
+    }
+
+    /** エモート 1 個をアップロードするときの使い回しの [Bitmap] を返す。 */
+    private fun ensureEmoteCellScratch(size: Int): Bitmap {
+        val existing = emoteCellBitmap
+        if (existing != null && !existing.isRecycled &&
+            existing.width == size && existing.height == size
+        ) {
+            if (emoteCellCanvas == null) emoteCellCanvas = Canvas(existing)
+            return existing
+        }
+        emoteCellCanvas = null
+        if (existing != null && !existing.isRecycled) existing.recycle()
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        emoteCellBitmap = bitmap
+        emoteCellCanvas = Canvas(bitmap)
+        return bitmap
     }
 
     // ---------------------------------------------------------------------
@@ -1522,7 +1700,7 @@ class GlCommentRenderer(
         while (pendingOps.isNotEmpty()) {
             val op = pendingOps.removeFirst()
             if (op is PendingOp.Add) {
-                op.comment.textBitmap?.recycle()
+                op.comment.textCoverage?.release()
             }
         }
     }
@@ -1639,9 +1817,13 @@ class GlCommentRenderer(
         const val NANOS_PER_SECOND: Double = 1_000_000_000.0
         const val ATLAS_PADDING = 1
         const val BYTES_PER_PIXEL = 4
+        const val RG8_BYTES_PER_PIXEL = 2
         const val MAX_PAGE_SIZE = 2048
         const val DEFAULT_PAGE_SIZE = 2048
         const val INITIAL_PAGE_INSTANCE_CAPACITY = 16
+
+        /** デバッグビルドでアトラス統計を出す間隔 (ナノ秒)。 */
+        const val ATLAS_STATS_INTERVAL_NANOS = 10_000_000_000L
 
         const val ATTRIB_POSITION = 0
         const val ATTRIB_MOTION = 1
@@ -1672,7 +1854,26 @@ void main() {
 }
 """
 
-        const val FRAGMENT_SHADER_SOURCE = """#version 300 es
+        const val TEXT_FRAGMENT_SHADER_SOURCE = """#version 300 es
+// RG8: R = 塗りの被覆率、G = 縁取りの被覆率。色を掛けて premultiplied alpha で出す。
+// UV は 2048px のページで 1 テクセル未満の精度が要るので highp (mediump だと端末により 1 テクセルずれる)。
+precision highp float;
+uniform sampler2D uTex;
+uniform vec3 uFillColor;
+uniform vec3 uOutlineColor;
+in vec2 vUv;
+out vec4 outColor;
+void main() {
+    vec2 coverage = texture(uTex, vUv).rg;
+    float fillA = coverage.r;
+    float outlineA = coverage.g;
+    float alpha = fillA + outlineA * (1.0 - fillA);
+    vec3 rgb = uFillColor * fillA + uOutlineColor * outlineA * (1.0 - fillA);
+    outColor = vec4(rgb, alpha);
+}
+"""
+
+        const val EMOTE_FRAGMENT_SHADER_SOURCE = """#version 300 es
 // UV は 2048px のページで 1 テクセル未満の精度が要るので highp (mediump だと端末により 1 テクセルずれる)。
 precision highp float;
 uniform sampler2D uTex;

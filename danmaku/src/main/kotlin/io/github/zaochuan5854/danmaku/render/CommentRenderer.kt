@@ -31,7 +31,7 @@ interface CommentRenderer {
 
     /**
      * コメントを登録する。次の [drawFrame] から描画対象になる。
-     * - [RasterizedComment.textBitmap] の所有権は renderer に移る (不要になったら recycle してよい)。
+     * - [RasterizedComment.textCoverage] の所有権は renderer に移る (不要になったら release してよい)。
      * - [EmotePlacement.image] は共有なので recycle も変更もしない。参照を持ち続けるのはよい。
      * - 同じ [slot] に既に登録があれば、古い方を解放して置き換える。
      */
@@ -54,6 +54,13 @@ interface CommentRenderer {
      * 82.5 のように非整数になることもある)。間引き自体はエンジンが行う。
      */
     fun setFrameRate(fps: Float)
+
+    /**
+     * 文字と縁取りの色を設定する (ARGB、RGB 成分を使う。alpha は 1 として描く)。
+     * 既に登録中のコメントにもすぐ反映する (色はラスタライズ時に焼き込まない)。
+     * エンジンスレッドから呼ばれる。
+     */
+    fun setTextColors(textArgb: Int, outlineArgb: Int)
 
     /** すべてのリソースを解放する。以後どのメソッドも呼ばれない。 */
     fun release()

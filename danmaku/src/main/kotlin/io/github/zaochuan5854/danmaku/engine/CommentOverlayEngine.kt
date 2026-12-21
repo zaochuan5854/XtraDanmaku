@@ -386,7 +386,7 @@ class CommentOverlayEngine(
 
     /** コメントを捨てる。textBitmap だけを解放し、エモート画像はキャッシュと共有なので触らない。 */
     private fun recycleTextBitmap(comment: RasterizedComment) {
-        comment.textBitmap?.recycle()
+        comment.textCoverage?.release()
     }
 
     // --- エンジンスレッド ---
@@ -395,6 +395,10 @@ class CommentOverlayEngine(
         choreographer = Choreographer.getInstance()
         engineThreadId = Process.myTid()
         val settings = currentSettings
+        renderer.setTextColors(
+            textArgb = settings.textColor or OPAQUE_ALPHA,
+            outlineArgb = settings.outlineColor or OPAQUE_ALPHA,
+        )
         appliedDurationSec = settings.durationSec
         appliedDisplayAreaPercent = settings.displayAreaPercent
         appliedOpacityPercent = settings.opacityPercent
@@ -406,6 +410,10 @@ class CommentOverlayEngine(
 
     private fun applySettingsOnEngine() {
         val settings = currentSettings
+        renderer.setTextColors(
+            textArgb = settings.textColor or OPAQUE_ALPHA,
+            outlineArgb = settings.outlineColor or OPAQUE_ALPHA,
+        )
         if (settings.durationSec != appliedDurationSec ||
             settings.displayAreaPercent != appliedDisplayAreaPercent
         ) {
