@@ -1,6 +1,7 @@
 package io.github.zaochuan5854.danmaku.render
 
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -14,6 +15,9 @@ import kotlinx.coroutines.launch
  * - 従量制でない回線のときだけ動く ([isNetworkUnmetered])。開始時と各ダウンロードの前に確認し、
  *   従量制になったら静かに止まる。
  * - 同時ダウンロードは最大 [maxConcurrent] 本。ディスクキャッシュにあるものは飛ばす。
+ * - 1 回の先読みで落とすのは合計 [maxBytes] まで (ディスクキャッシュの上限 50MB より十分小さく)。
+ *   7TV のチャンネルエモートは 1000 個近くあり、全部を 4x で落とすとキャッシュの上限を超えて
+ *   次のセッションの整理で消され、毎回落とし直すことになるため。リストの先頭から優先する。
  * - [prefetch] を呼ぶたびに前回の先読みを止めて置き換える。空のリストなら止めるだけ。
  * - 通信は [EmoteFetcher] に任せ、同じエモートの取得が進行中ならそれを共有する。
  * - 任意のスレッドから呼んでよい。
@@ -23,6 +27,7 @@ internal class EmotePrefetcher(
     private val scope: CoroutineScope,
     private val isNetworkUnmetered: () -> Boolean,
     private val maxConcurrent: Int = DEFAULT_MAX_CONCURRENT,
+    private val maxBytes: Long = DEFAULT_MAX_BYTES,
 ) {
     private val lock = Any()
     private var job: Job? = null
@@ -55,6 +60,7 @@ internal class EmotePrefetcher(
 
     private suspend fun runPrefetch(targets: List<EmoteTarget>) {
         val next = AtomicInteger(0)
+        val downloadedBytes = AtomicLong(0L)
         val workers = minOf(maxConcurrent, targets.size).coerceAtLeast(1)
         coroutineScope {
             repeat(workers) {
@@ -62,17 +68,19 @@ internal class EmotePrefetcher(
                     while (true) {
                         // 各ダウンロードの前に確認し、従量制になったら静かに止まる。
                         if (!isNetworkUnmetered()) return@launch
+                        if (downloadedBytes.get() >= maxBytes) return@launch
                         val index = next.getAndIncrement()
                         if (index >= targets.size) return@launch
                         val target = targets[index]
                         if (fetcher.hasCachedFile(target.emoteKey, target.scale)) continue
                         try {
-                            fetcher.fetchAsync(
+                            val bytes = fetcher.fetchAsync(
                                 key = target.emoteKey,
                                 scale = target.scale,
                                 url = target.url,
                                 lowPriority = true,
                             ).await()
+                            if (bytes != null) downloadedBytes.addAndGet(bytes.size.toLong())
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -86,5 +94,8 @@ internal class EmotePrefetcher(
 
     companion object {
         const val DEFAULT_MAX_CONCURRENT = 4
+
+        /** 1 回の先読みで落とす合計の上限 (20MB)。 */
+        const val DEFAULT_MAX_BYTES: Long = 20L * 1024L * 1024L
     }
 }

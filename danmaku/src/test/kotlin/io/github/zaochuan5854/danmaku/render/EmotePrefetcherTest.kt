@@ -118,6 +118,30 @@ class EmotePrefetcherTest {
     }
 
     @Test
+    fun `prefetch stops after the byte budget is used`() = runTest {
+        repeat(10) { server.enqueue(MockResponse.Builder().body("0123456789").build()) }
+        val client = localClient()
+        val fetcher = EmoteFetcher(
+            httpClient = client,
+            diskCacheDir = cacheDir,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        // 1 本ずつ・10 バイトの画像を 25 バイトまで → 3 本目で上限を超えたら止まる。
+        val prefetcher = EmotePrefetcher(fetcher, scope, { true }, maxConcurrent = 1, maxBytes = 25L)
+        try {
+            prefetcher.prefetch(targets(10))
+            advanceUntilIdle()
+            assertEquals(3, server.requestCount)
+        } finally {
+            prefetcher.cancel()
+            scope.cancel()
+            fetcher.close()
+            shutdownClient(client)
+        }
+    }
+
+    @Test
     fun `prefetch does nothing on a metered network`() = runTest {
         val client = localClient()
         val fetcher = EmoteFetcher(
