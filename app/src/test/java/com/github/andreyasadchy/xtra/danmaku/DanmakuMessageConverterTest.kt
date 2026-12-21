@@ -309,6 +309,36 @@ class DanmakuMessageConverterTest {
     }
 
     @Test
+    fun prefetchEmotesReusesThirdPartyKeysAndUrlsAndSkipsLocalOrUrlLess() {
+        val emotes = listOf(
+            thirdPartyEmote("Cat", Emote.CHANNEL_BTTV),
+            thirdPartyEmote("Dog", Emote.GLOBAL_FFZ),
+            thirdPartyEmote("Smile", Emote.GLOBAL_STV),
+            Emote(
+                name = "Local",
+                localData = Pair(0L, 2),
+                url1x = "https://cdn.example/Local/1x",
+                source = Emote.CHANNEL_STV,
+            ),
+            Emote(name = "NoUrl", url1x = " ", source = Emote.GLOBAL_BTTV),
+        )
+
+        val result = DanmakuMessageConverter.prefetchEmotes(emotes)
+
+        assertEquals(3, result.size)
+        assertEquals("bttv:Cat", result[0].key)
+        assertEquals("ffz:Dog", result[1].key)
+        assertEquals("7tv:Smile", result[2].key)
+        for (emote in result) {
+            assertEquals(0, emote.start)
+            assertEquals(0, emote.endInclusive)
+        }
+        assertEquals("https://cdn.example/Cat/1x", result[0].url1x)
+        assertEquals("https://cdn.example/Cat/2x", result[0].url2x)
+        assertEquals("https://cdn.example/Cat/4x", result[0].url4x)
+    }
+
+    @Test
     fun outputEmotesAreSortedByStart() {
         val message = userMessage(
             text = "Cat 🎉 Dog",

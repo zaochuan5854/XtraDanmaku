@@ -110,9 +110,10 @@ class DanmakuController(
 
     fun bindChat(viewModel: ChatViewModel, channelKey: String?) {
         if (released) return
-        val channelChanged = this.chatChannelKey != null &&
+        val previousChannelKey = this.chatChannelKey
+        val channelChanged = previousChannelKey != null &&
             channelKey != null &&
-            this.chatChannelKey != channelKey
+            previousChannelKey != channelKey
         val viewModelChanged = chatViewModel !== viewModel
         chatViewModel = viewModel
         chatChannelKey = channelKey
@@ -122,6 +123,9 @@ class DanmakuController(
         if (viewModelChanged && startedViewModel != null) {
             startedViewModel = null
         }
+        if (viewModelChanged || previousChannelKey != channelKey) {
+            prefetchThirdPartyEmotes(viewModel)
+        }
         update()
     }
 
@@ -129,6 +133,7 @@ class DanmakuController(
         if (released) return
         chatViewModel = null
         chatChannelKey = null
+        session.prefetchEmotes(emptyList())
         update()
     }
 
@@ -175,6 +180,7 @@ class DanmakuController(
             if (startedViewModel != null) {
                 session.stop()
                 startedViewModel = null
+                session.prefetchEmotes(emptyList())
             }
             applyRendering(false)
         }
@@ -207,6 +213,7 @@ class DanmakuController(
             if (dirty.getAndSet(false) || sizes != builtSizes) {
                 index = buildIndex(viewModel)
                 builtSizes = sizes
+                prefetchThirdPartyEmotes(viewModel)
             }
             val converted = DanmakuMessageConverter.convert(
                 message = chatMessage,
@@ -239,5 +246,13 @@ class DanmakuController(
             viewModel.personalEmoteSets.toMap()
         }
         return DanmakuEmoteIndex.build(localTwitchEmotes, thirdPartyEmotes, personalEmoteSets)
+    }
+
+    /** 7TV / BTTV / FFZ のエモートをディスクキャッシュに先読みする (Twitch のエモートは一覧が無いので対象外)。 */
+    private fun prefetchThirdPartyEmotes(viewModel: ChatViewModel) {
+        val thirdPartyEmotes = synchronized(viewModel.thirdPartyEmotes) {
+            viewModel.thirdPartyEmotes.toList()
+        }
+        session.prefetchEmotes(DanmakuMessageConverter.prefetchEmotes(thirdPartyEmotes))
     }
 }

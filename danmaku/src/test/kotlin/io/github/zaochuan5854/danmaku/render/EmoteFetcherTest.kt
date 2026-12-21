@@ -13,8 +13,10 @@ import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -203,6 +205,75 @@ class EmoteFetcherTest {
             advanceUntilIdle()
             assertNull(deferred.await())
             assertEquals(0, server.requestCount)
+        } finally {
+            fetcher.close()
+        }
+    }
+
+    @Test
+    fun `disk cache hit updates lastModified`() = runTest {
+        server.enqueue(MockResponse.Builder().body("cached").build())
+        val fetcher = EmoteFetcher(
+            httpClient = okHttpClient,
+            diskCacheDir = cacheDir,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            val url = twitchUrl("25", "1.0")
+            val first = fetcher.fetchAsync("twitch:25", EmoteScale.X1, url)
+            advanceUntilIdle()
+            assertArrayEquals("cached".toByteArray(), first.await())
+            val file = File(cacheDir, EmoteUrls.diskCacheFileName("twitch:25", EmoteScale.X1))
+            assertTrue(file.isFile)
+            val old = 1_000_000L
+            assertTrue(file.setLastModified(old))
+
+            val second = fetcher.fetchAsync("twitch:25", EmoteScale.X1, url)
+            advanceUntilIdle()
+            assertArrayEquals("cached".toByteArray(), second.await())
+            assertEquals(1, server.requestCount)
+            assertTrue(file.lastModified() > old)
+            assertTrue(fetcher.hasCachedFile("twitch:25", EmoteScale.X1))
+            assertFalse(fetcher.hasCachedFile("twitch:25", EmoteScale.X2))
+        } finally {
+            fetcher.close()
+        }
+    }
+
+    @Test
+    fun `trimDiskCache deletes oldest files until under the cap`() {
+        val fetcher = EmoteFetcher(
+            httpClient = okHttpClient,
+            diskCacheDir = cacheDir,
+            ioDispatcher = StandardTestDispatcher(),
+        )
+        try {
+            cacheDir.mkdirs()
+            val oldest = File(cacheDir, "oldest.img").apply {
+                writeBytes(ByteArray(400))
+                setLastModified(1_000L)
+            }
+            val middle = File(cacheDir, "middle.img").apply {
+                writeBytes(ByteArray(400))
+                setLastModified(2_000L)
+            }
+            val newest = File(cacheDir, "newest.img").apply {
+                writeBytes(ByteArray(400))
+                setLastModified(3_000L)
+            }
+            assertEquals(1200L, oldest.length() + middle.length() + newest.length())
+
+            val freed = fetcher.trimDiskCache(1_000L)
+            assertEquals(400L, freed)
+            assertFalse(oldest.exists())
+            assertTrue(middle.exists())
+            assertTrue(newest.exists())
+            assertEquals(800L, cacheDir.listFiles()!!.sumOf { it.length() })
+
+            // 上限より大きい 1 ファイルは削除される。
+            assertEquals(800L, fetcher.trimDiskCache(100L))
+            assertEquals(0L, cacheDir.listFiles()!!.sumOf { it.length() })
+            assertEquals(0L, fetcher.trimDiskCache(100L))
         } finally {
             fetcher.close()
         }

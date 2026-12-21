@@ -82,10 +82,18 @@ adb -s 24d12b4c logcat -v time | grep -iE "danmaku|AndroidRuntime"
 ### (1) エモート
 - 画像がメモリかディスクにあるコメントはすぐ描く。通信が要るコメントだけ、そのコメントだけが最大 300ms 待つ
   (後続のコメントは先に流れる。順番は最大 300ms 入れ替わってよい)。間に合わなければエモート名を文字で描く。
+  - メモリだけの判定は `CommentRasterizer.peekEmotes` (非 suspend)。メモリに無ければ `loadEmotes` を IO コルーチンで
+    走らせ、結果をワーカーに戻して `rasterize` する。待つコメントは同時 16 件までで、超えた分は待たずに
+    メモリにある画像だけで描く。
+  - 選んだ解像度が無くても、より大きい解像度がメモリかディスクにあればそれを使う (GL 側で縮小する)。
+  - 待った後は `renderingEnabled`・`released`・世代 (`activeGeneration`)・最大同時表示数を確認し、無効なら捨てる。
+    `clear()`・`start()`・`setRenderingEnabled(false)`・`release()` で世代を進め、`release()` は待ちをキャンセルする。
 - 先読み: `prefetchEmotes` はディスクへの保存だけ (デコードしない)。**従量制でない回線のときだけ**
-  (`ConnectivityManager.isActiveNetworkMetered == false`)。同時 4 本、キャッシュにあるものは飛ばす、
+  (`ConnectivityManager.isActiveNetworkMetered == false`)。同時 4 本、低優先度、キャッシュにあるものは飛ばす、
   呼び直し・`release` で前回分を止める。:app は 7TV / BTTV / FFZ のエモート一覧を渡す (Twitch のエモートは一覧が無いので対象外)。
-- ディスクキャッシュは 50MB を上限に古い順 (最終更新時刻) に消す。
+  解像度は現在の文字サイズの全画面のエモートの高さ (`spToPx(textSizeSp) * 1.2`) で選ぶ。
+  `DanmakuController` は索引の作り直しとチャンネル・ViewModel の切り替えで先読みし、購読を止めたら空リストで止める。
+- ディスクキャッシュは 50MB を上限に古い順 (最終更新時刻) に消す。セッション開始時に裏で縮め、ヒット時は最終更新時刻を更新する。
 
 ### (2)(4)(5)(6) テクスチャ
 - 文字は縁取りと塗りの濃さを 2 チャンネル (RG8) で持ち、色はシェーダで付ける (`fill×fA + outline×sA×(1−fA)`、

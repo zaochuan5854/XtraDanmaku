@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 
@@ -52,6 +53,33 @@ internal class EmoteImageStore(
         }
         return null
     }
+
+    /** メモリキャッシュにあるときだけ返す (ディスクも通信も見ない)。任意のスレッドから呼んでよい。 */
+    fun peekBitmap(target: EmoteTarget): Bitmap? = memoryCache.get(target.cacheKey)
+
+    /** [target] がディスクキャッシュにあるか。任意のスレッドから呼んでよい。 */
+    fun hasOnDisk(target: EmoteTarget): Boolean = fetcher.hasCachedFile(target.emoteKey, target.scale)
+
+    /**
+     * メモリかディスクにある画像だけを返す (通信しない)。ディスクから読んだ場合はメモリに載せる。
+     * ディスクヒット時は最終更新時刻を更新する。
+     */
+    suspend fun getCachedBitmap(target: EmoteTarget): Bitmap? {
+        val key = target.cacheKey
+        memoryCache.get(key)?.let { return it }
+        val bytes = withContext(Dispatchers.IO) {
+            fetcher.readCached(target.emoteKey, target.scale)
+        } ?: return null
+        return decodeAndCache(key, bytes)
+    }
+
+    internal fun trimDiskCache(maxBytes: Long = EmoteFetcher.DISK_CACHE_MAX_BYTES): Long =
+        fetcher.trimDiskCache(maxBytes)
+
+    internal fun createPrefetcher(
+        scope: CoroutineScope,
+        isNetworkUnmetered: () -> Boolean,
+    ): EmotePrefetcher = EmotePrefetcher(fetcher, scope, isNetworkUnmetered)
 
     fun close() {
         fetcher.close()

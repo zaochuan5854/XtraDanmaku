@@ -71,6 +71,37 @@ object EmoteUrls {
         )
     }
 
+    /**
+     * [selected] を先頭に、同じエモートで [selected] より大きい解像度の候補を小さい順に並べる。
+     * 選んだ解像度がキャッシュに無いとき、より大きい解像度で代用するために使う
+     * (GL 側で描く高さに縮小する)。URL が無い解像度は含めない。
+     */
+    fun candidateTargets(emote: DanmakuEmote, selected: EmoteTarget): List<EmoteTarget> {
+        val result = ArrayList<EmoteTarget>(3)
+        result.add(selected)
+        if (selected.scale < EmoteScale.X2) {
+            emote.url2x?.takeIf { it.isNotBlank() }?.let {
+                result.add(EmoteTarget(emote.key, EmoteScale.X2, it))
+            }
+        }
+        if (selected.scale < EmoteScale.X4) {
+            emote.url4x?.takeIf { it.isNotBlank() }?.let {
+                result.add(EmoteTarget(emote.key, EmoteScale.X4, it))
+            }
+        }
+        return result
+    }
+
+    /**
+     * [candidateTargets] の中で最初に [isCached] が true になるものを返す。どれも無ければ null。
+     * 選んだ解像度が無いときは、より大きい解像度のキャッシュを使う。
+     */
+    fun selectCachedTarget(
+        emote: DanmakuEmote,
+        selected: EmoteTarget,
+        isCached: (EmoteTarget) -> Boolean,
+    ): EmoteTarget? = candidateTargets(emote, selected).firstOrNull(isCached)
+
     /** キャッシュのキー (メモリ・ディスクで共通。エモートのキー + 解像度)。 */
     fun cacheKey(key: String, scale: EmoteScale): String = "${key}_${scale.label}"
 

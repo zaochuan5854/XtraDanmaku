@@ -85,6 +85,21 @@ interface CommentRasterizer {
      */
     suspend fun loadEmotes(message: DanmakuMessage, style: CommentStyle): EmoteImages
 
+    /**
+     * メモリキャッシュだけを見て [message] のエモート画像を集める (取得もディスク読みもしない)。
+     * 必要なエモートが 1 つでもメモリに無ければ null。
+     * エモートが無い・[CommentStyle.showEmotes] が false など、待つものが無ければ [EmoteImages.EMPTY]。
+     * 任意のスレッドから呼んでよい。
+     */
+    fun peekEmotes(message: DanmakuMessage, style: CommentStyle): EmoteImages?
+
+    /**
+     * メモリキャッシュにあるエモートだけを集める (無いものは含めない)。
+     * [peekEmotes] が null のとき、待たずに描く (エモート名を文字で描く) のに使う。
+     * 任意のスレッドから呼んでよい。
+     */
+    fun peekAvailableEmotes(message: DanmakuMessage, style: CommentStyle): EmoteImages
+
     /** 本文が空白だけなどで描くものがなければ null。 */
     fun rasterize(message: DanmakuMessage, style: CommentStyle, emotes: EmoteImages): RasterizedComment?
 }
