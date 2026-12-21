@@ -8,19 +8,28 @@ import java.util.concurrent.atomic.AtomicBoolean
  * コメントの文字テクスチャの元データ (RG8)。
  *
  * 1 画素 2 バイトで、R = 塗り (fill) の被覆率、G = 縁取り (outline) の被覆率。
- * 行は `width * 2` バイトで詰めて並べる。色は持たず、描画時にシェーダで付ける。
+ * 内容の周囲に [border] px の透明な (0 の) 余白を四辺に付け、行は `strideWidth * 2` バイトで
+ * 詰めて並べる。内容の画素 (x, y) は余白込みの (x + border, y + border) にある。
+ * 色は持たず、描画時にシェーダで付ける。
  *
- * @property width コメントの幅 (px)。
- * @property height コメントの高さ (px)。
- * @property buffer バッファ (direct、RG8)。position 0、limit は `width * height * 2`。
+ * @property width コメントの幅 (px)。余白を含まない内容の幅。
+ * @property height コメントの高さ (px)。余白を含まない内容の高さ。
+ * @property border 内容の周囲に付ける透明な余白の幅 (px)。
+ * @property strideWidth 余白込みの 1 行の幅 (px)。`width + 2 * border`。
+ * @property paddedHeight 余白込みの高さ (px)。`height + 2 * border`。
+ * @property buffer バッファ (direct、RG8)。position 0、limit は `strideWidth * paddedHeight * 2`。
  *   所有権は [release] するまで保持される。
  */
 class TextCoverage internal constructor(
     val width: Int,
     val height: Int,
+    val border: Int,
     val buffer: ByteBuffer,
     private val pool: CoverageBufferPool,
 ) {
+    val strideWidth: Int = width + 2 * border
+    val paddedHeight: Int = height + 2 * border
+
     private val released = AtomicBoolean(false)
 
     /** 解放済みかどうか (テスト用)。 */
@@ -38,11 +47,19 @@ class TextCoverage internal constructor(
     }
 
     internal companion object {
-        fun acquire(width: Int, height: Int, pool: CoverageBufferPool): TextCoverage {
+        const val BORDER_PX = 1
+
+        fun acquire(
+            width: Int,
+            height: Int,
+            pool: CoverageBufferPool,
+            border: Int = BORDER_PX,
+        ): TextCoverage {
             require(width > 0) { "width must be positive: $width" }
             require(height > 0) { "height must be positive: $height" }
-            val bytes = width * height * 2
-            return TextCoverage(width, height, pool.acquire(bytes), pool)
+            require(border >= 0) { "border must be non-negative: $border" }
+            val bytes = (width + 2 * border) * (height + 2 * border) * 2
+            return TextCoverage(width, height, border, pool.acquire(bytes), pool)
         }
     }
 }
@@ -111,13 +128,17 @@ internal val sharedCoverageBufferPool = CoverageBufferPool()
  * 2 枚の ALPHA_8 平面 (塗り・縁取り) を RG8 の 1 本のバッファへ交互に詰める。Android に依存しない。
  *
  * 入力は行頭から [fillRowBytes] / [outlineRowBytes] バイトごとに行が並んでいる
- * (Bitmap の rowBytes の余白をそのまま含んでよい)。出力は行あたり `width * 2` バイト。
+ * (Bitmap の rowBytes の余白をそのまま含んでよい)。出力は行あたり `(width + 2 * border) * 2` バイトで、
+ * 内容の周囲 [border] px は 0 の透明な余白になる。
  *
  * 1 画素ずつ ByteBuffer の get / put を呼ぶと境界チェックで非常に遅い (実機で 1 件 40ms 以上) ので、
  * 本体は配列どうしで詰める。
  */
 internal object CoverageInterleave {
-    /** 配列版 (ラスタライザが使う)。[out] の先頭 `width * height * 2` バイトに書く。 */
+    /**
+     * 配列版 (ラスタライザが使う)。[out] の先頭
+     * `(width + 2 * border) * (height + 2 * border) * 2` バイトに書く。
+     */
     fun interleave(
         fill: ByteArray,
         fillRowBytes: Int,
@@ -126,9 +147,24 @@ internal object CoverageInterleave {
         width: Int,
         height: Int,
         out: ByteArray,
+        border: Int = 0,
     ) {
-        validate(fill.size, fillRowBytes, outline.size, outlineRowBytes, width, height, out.size)
-        var o = 0
+        validate(
+            fill.size,
+            fillRowBytes,
+            outline.size,
+            outlineRowBytes,
+            width,
+            height,
+            out.size,
+            border,
+        )
+        val strideWidth = width + 2 * border
+        val paddedHeight = height + 2 * border
+        val outBytes = strideWidth * paddedHeight * 2
+        // [out] は使い回しの配列で前の内容が残っているので、余白も含めた範囲を 0 で埋めてから書く。
+        out.fill(0, 0, outBytes)
+        var o = (border * strideWidth + border) * 2
         for (y in 0 until height) {
             var f = y * fillRowBytes
             var s = y * outlineRowBytes
@@ -140,6 +176,7 @@ internal object CoverageInterleave {
                 f++
                 s++
             }
+            o += border * 4
         }
     }
 
@@ -152,13 +189,32 @@ internal object CoverageInterleave {
         width: Int,
         height: Int,
         out: ByteBuffer,
+        border: Int = 0,
     ) {
-        validate(fill.limit(), fillRowBytes, outline.limit(), outlineRowBytes, width, height, out.limit())
+        validate(
+            fill.limit(),
+            fillRowBytes,
+            outline.limit(),
+            outlineRowBytes,
+            width,
+            height,
+            out.limit(),
+            border,
+        )
         val fillArray = ByteArray(fill.limit()).also { fill.duplicate().apply { position(0) }.get(it) }
         val outlineArray =
             ByteArray(outline.limit()).also { outline.duplicate().apply { position(0) }.get(it) }
-        val outArray = ByteArray(width * height * 2)
-        interleave(fillArray, fillRowBytes, outlineArray, outlineRowBytes, width, height, outArray)
+        val outArray = ByteArray((width + 2 * border) * (height + 2 * border) * 2)
+        interleave(
+            fillArray,
+            fillRowBytes,
+            outlineArray,
+            outlineRowBytes,
+            width,
+            height,
+            outArray,
+            border,
+        )
         out.duplicate().apply { position(0) }.put(outArray)
     }
 
@@ -170,16 +226,18 @@ internal object CoverageInterleave {
         width: Int,
         height: Int,
         outSize: Int,
+        border: Int,
     ) {
         require(width > 0) { "width must be positive: $width" }
         require(height > 0) { "height must be positive: $height" }
+        require(border >= 0) { "border must be non-negative: $border" }
         require(fillRowBytes >= width) { "fillRowBytes ($fillRowBytes) must be >= width ($width)" }
         require(outlineRowBytes >= width) {
             "outlineRowBytes ($outlineRowBytes) must be >= width ($width)"
         }
         val fillBytes = (height - 1) * fillRowBytes + width
         val outlineBytes = (height - 1) * outlineRowBytes + width
-        val outBytes = width * height * 2
+        val outBytes = (width + 2 * border) * (height + 2 * border) * 2
         require(fillSize >= fillBytes) { "fill buffer too small: $fillSize < $fillBytes" }
         require(outlineSize >= outlineBytes) { "outline buffer too small: $outlineSize < $outlineBytes" }
         require(outSize >= outBytes) { "out buffer too small: $outSize < $outBytes" }

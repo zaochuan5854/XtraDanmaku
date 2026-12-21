@@ -54,9 +54,10 @@ import kotlin.math.roundToInt
  *   [LayerControlRenderer] で制御する。コメント 0 件の間はレイヤーを隠す。
  *
  * 描画はインスタンス描画でバッチ化する:
- * - 文字の被覆率 (RG8: R = 塗り、G = 縁取り) はコメントアトラス (棚詰めページ) に置き、周囲に透明な余白を取る。
- *   ページ幅に入らない長いコメントはタイルに分けて同じアトラスに置き、隣のタイルの実画素を余白列へ写して
- *   継ぎ目が見えないようにする。空になったページは削除する。色はシェーダの uniform で適用する。
+ * - 文字の被覆率 (RG8: R = 塗り、G = 縁取り) は周囲に透明な余白を付けたバッファとして持ち、
+ *   コメントアトラス (棚詰めページ) へ 1 タイル 1 回の glTexSubImage2D で転送する。ページ幅に入らない
+ *   長いコメントはタイルに分けて同じアトラスに置き、余白込みで転送するので隣のタイルの実画素が余白列に
+ *   入り継ぎ目が見えない。空になったページは削除する。色はシェーダの uniform で適用する。
  * - エモート画像はキーごとに固定マスのエモートアトラス (RGBA) へ 1 回だけアップロードし、
  *   参照数が 0 のものから LRU で追い出す。表示中のコメントが使うものは消さない。
  * - 1 インスタンス = 1 四角形。テクスチャ (ページ) ごとに glDrawArraysInstanced 1 回で描く。
@@ -183,7 +184,6 @@ class GlCommentRenderer(
     private var uploadBuffer: ByteBuffer? = null
     private var uploadFloatBuffer: FloatBuffer? = null
     private val emoteUploadPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private var zeroUploadBuffer: ByteBuffer? = null
     private var emoteCellBitmap: Bitmap? = null
     private var emoteCellCanvas: Canvas? = null
     private val emoteDstRect = RectF()
@@ -678,7 +678,6 @@ class GlCommentRenderer(
         lastAtlasStatsLogNanos = 0L
         uploadBuffer = null
         uploadFloatBuffer = null
-        zeroUploadBuffer = null
         emoteCellCanvas = null
         emoteCellBitmap?.let { if (!it.isRecycled) it.recycle() }
         emoteCellBitmap = null
@@ -1454,8 +1453,9 @@ class GlCommentRenderer(
     }
 
     /**
-     * RG8 の文字アトラスへ、[coverage] のうち [tileX] から [tileWidth] 列を書き込む。
-     * 左右の余白列には隣のタイルの実画素を写し、コメントの外側の端と上下の余白は透明のままにする。
+     * RG8 の文字アトラスへ、余白付きの [coverage] から [tileX] 列目以降 [tileWidth] 列分を書き込む。
+     * 左右と上下の [ATLAS_PADDING] px の余白も含めて 1 回の glTexSubImage2D で転送する。
+     * 左右の余白列には隣のタイルの実画素 (コメントの端では 0) が、上下の余白行には 0 が入る。
      */
     private fun uploadTextTile(
         page: DrawPage,
@@ -1464,30 +1464,23 @@ class GlCommentRenderer(
         tileX: Int,
         tileWidth: Int,
     ) {
-        val neighbors = AtlasTiling.neighborPadding(
-            tileX = tileX,
-            tileWidth = tileWidth,
-            commentWidth = coverage.width,
-            padding = ATLAS_PADDING,
-        )
-        val sourceX = tileX - neighbors.left
-        val uploadWidth = neighbors.left + tileWidth + neighbors.right
+        val p = ATLAS_PADDING
+        check(coverage.border == p) { "coverage.border (${coverage.border}) != ATLAS_PADDING ($p)" }
         val buffer = coverage.buffer
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, page.textureId)
-        clearPadding(page, region)
         buffer.position(0)
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, RG8_BYTES_PER_PIXEL)
-        GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, coverage.width)
-        GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, sourceX)
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, coverage.strideWidth)
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, tileX)
         GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, 0)
         try {
             GLES30.glTexSubImage2D(
                 GLES30.GL_TEXTURE_2D,
                 0,
-                region.x - neighbors.left,
-                region.y,
-                uploadWidth,
-                coverage.height,
+                region.x - p,
+                region.y - p,
+                tileWidth + 2 * p,
+                coverage.height + 2 * p,
                 GLES30.GL_RG,
                 GLES30.GL_UNSIGNED_BYTE,
                 buffer,
@@ -1498,48 +1491,6 @@ class GlCommentRenderer(
             GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, 0)
             GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
         }
-    }
-
-    /**
-     * [region] の周囲の余白を透明にする。領域の再利用で古い画素が余白に残り、線形補間でにじむのを防ぐ。
-     * 余白付きのビットマップを作り直すとコメントごとに CPU でのコピーとメモリ確保が起きるので、
-     * 細長い 4 本をゼロのバッファから直接書く。
-     */
-    private fun clearPadding(page: DrawPage, region: ShelfAllocator.Region) {
-        val p = ATLAS_PADDING
-        if (p <= 0) return
-        val isText = page.kind == DrawPage.Kind.COMMENT_ATLAS
-        val format = if (isText) GLES30.GL_RG else GLES30.GL_RGBA
-        val bytesPerPixel = if (isText) RG8_BYTES_PER_PIXEL else BYTES_PER_PIXEL
-        val outerW = region.width + 2 * p
-        val zeros = zeroBuffer(maxOf(outerW, region.height) * p * bytesPerPixel)
-        val target = GLES30.GL_TEXTURE_2D
-        val type = GLES30.GL_UNSIGNED_BYTE
-        if (isText) GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, RG8_BYTES_PER_PIXEL)
-        try {
-            GLES30.glTexSubImage2D(target, 0, region.x - p, region.y - p, outerW, p, format, type, zeros)
-            zeros.position(0)
-            GLES30.glTexSubImage2D(target, 0, region.x - p, region.y + region.height, outerW, p, format, type, zeros)
-            zeros.position(0)
-            GLES30.glTexSubImage2D(target, 0, region.x - p, region.y, p, region.height, format, type, zeros)
-            zeros.position(0)
-            GLES30.glTexSubImage2D(target, 0, region.x + region.width, region.y, p, region.height, format, type, zeros)
-        } finally {
-            if (isText) GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
-        }
-    }
-
-    private fun zeroBuffer(bytes: Int): ByteBuffer {
-        val existing = zeroUploadBuffer
-        if (existing != null && existing.capacity() >= bytes) {
-            existing.position(0)
-            return existing
-        }
-        // allocateDirect の中身は 0 で初期化される。以後は書き込まないので 0 のまま使い回せる。
-        val buffer = ByteBuffer.allocateDirect(maxOf(bytes, pageSize * ATLAS_PADDING * BYTES_PER_PIXEL))
-            .order(ByteOrder.nativeOrder())
-        zeroUploadBuffer = buffer
-        return buffer
     }
 
     private fun uploadEmoteCell(
@@ -1828,8 +1779,7 @@ class GlCommentRenderer(
         const val DESTROY_TIMEOUT_MS = 1000L
         const val NO_PRESENTATION_TIME = Long.MIN_VALUE
         const val NANOS_PER_SECOND: Double = 1_000_000_000.0
-        const val ATLAS_PADDING = 1
-        const val BYTES_PER_PIXEL = 4
+        const val ATLAS_PADDING = TextCoverage.BORDER_PX
         const val RG8_BYTES_PER_PIXEL = 2
         const val MAX_PAGE_SIZE = 2048
         const val DEFAULT_PAGE_SIZE = 2048

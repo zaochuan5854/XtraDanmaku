@@ -334,7 +334,8 @@ class DefaultCommentRasterizer(
         fill.copyPixelsToBuffer(ByteBuffer.wrap(fillPixels, 0, fillBytes))
         stroke.copyPixelsToBuffer(ByteBuffer.wrap(strokePixels, 0, strokeBytes))
 
-        val outBytes = width * height * 2
+        val border = TextCoverage.BORDER_PX
+        val outBytes = (width + 2 * border) * (height + 2 * border) * 2
         if (interleaved.size < outBytes) interleaved = ByteArray(outBytes)
         CoverageInterleave.interleave(
             fill = fillPixels,
@@ -344,9 +345,10 @@ class DefaultCommentRasterizer(
             width = width,
             height = height,
             out = interleaved,
+            border = border,
         )
 
-        val coverage = TextCoverage.acquire(width, height, sharedCoverageBufferPool)
+        val coverage = TextCoverage.acquire(width, height, sharedCoverageBufferPool, border = border)
         val buffer = coverage.buffer
         buffer.position(0)
         buffer.put(interleaved, 0, outBytes)

@@ -4,6 +4,7 @@ import android.util.Base64
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.zaochuan5854.danmaku.render.CommentStyle
 import io.github.zaochuan5854.danmaku.render.DefaultCommentRasterizer
+import io.github.zaochuan5854.danmaku.render.TextCoverage
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -67,8 +68,28 @@ class DanmakuRasterizerInstrumentedTest {
             val gifCoverage = gifComment.textCoverage!!
             assertEquals(gifComment.width, gifCoverage.width)
             assertEquals(gifComment.height, gifCoverage.height)
-            assertEquals(gifCoverage.width * gifCoverage.height * 2, gifCoverage.buffer.limit())
+            assertEquals(TextCoverage.BORDER_PX, gifCoverage.border)
+            assertEquals(
+                gifCoverage.strideWidth * gifCoverage.paddedHeight * 2,
+                gifCoverage.buffer.limit(),
+            )
             assertTrue(gifCoverage.buffer.isDirect)
+            val stride = gifCoverage.strideWidth
+            val border = gifCoverage.border
+            for (y in 0 until gifCoverage.paddedHeight) {
+                for (x in 0 until stride) {
+                    val inContent = x >= border && x < stride - border &&
+                        y >= border && y < gifCoverage.paddedHeight - border
+                    if (inContent) continue
+                    val offset = (y * stride + x) * 2
+                    assertEquals("border pixel ($x, $y) R", 0, gifCoverage.buffer.get(offset).toInt())
+                    assertEquals(
+                        "border pixel ($x, $y) G",
+                        0,
+                        gifCoverage.buffer.get(offset + 1).toInt(),
+                    )
+                }
+            }
             var fillPixels = 0
             var outlinePixels = 0
             for (i in 0 until gifCoverage.buffer.limit() step 2) {
