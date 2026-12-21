@@ -15,9 +15,11 @@ import kotlinx.coroutines.launch
  * - 従量制でない回線のときだけ動く ([isNetworkUnmetered])。開始時と各ダウンロードの前に確認し、
  *   従量制になったら静かに止まる。
  * - 同時ダウンロードは最大 [maxConcurrent] 本。ディスクキャッシュにあるものは飛ばす。
- * - 1 回の先読みで落とすのは合計 [maxBytes] まで (ディスクキャッシュの上限 50MB より十分小さく)。
- *   7TV のチャンネルエモートは 1000 個近くあり、全部を 4x で落とすとキャッシュの上限を超えて
- *   次のセッションの整理で消され、毎回落とし直すことになるため。リストの先頭から優先する。
+ * - このインスタンス (= 1 つの DanmakuSession) で先読みに落とすのは合計 [maxBytes] まで
+ *   (ディスクキャッシュの上限 50MB より十分小さく)。7TV のチャンネルエモートは 1000 個近くあり、4x は
+ *   1 個 100KB を超えることも多い。全部落とすとキャッシュの上限を超えて次のセッションの整理で消され、
+ *   毎回落とし直すことになるため。エモート一覧は段階的に届き、そのたびに [prefetch] が呼び直されるので、
+ *   上限は呼び出しごとではなく累計で数える。リストの先頭 (チャンネルのエモート) から優先する。
  * - [prefetch] を呼ぶたびに前回の先読みを止めて置き換える。空のリストなら止めるだけ。
  * - 通信は [EmoteFetcher] に任せ、同じエモートの取得が進行中ならそれを共有する。
  * - 任意のスレッドから呼んでよい。
@@ -31,6 +33,9 @@ internal class EmotePrefetcher(
 ) {
     private val lock = Any()
     private var job: Job? = null
+
+    /** これまでに先読みで落とした合計バイト数 (呼び直しても戻さない)。 */
+    private val downloadedBytes = AtomicLong(0L)
 
     /** 前回の先読みを止め、[targets] の取得を始める。空なら止めるだけ。 */
     fun prefetch(targets: List<EmoteTarget>) {
@@ -60,7 +65,6 @@ internal class EmotePrefetcher(
 
     private suspend fun runPrefetch(targets: List<EmoteTarget>) {
         val next = AtomicInteger(0)
-        val downloadedBytes = AtomicLong(0L)
         val workers = minOf(maxConcurrent, targets.size).coerceAtLeast(1)
         coroutineScope {
             repeat(workers) {

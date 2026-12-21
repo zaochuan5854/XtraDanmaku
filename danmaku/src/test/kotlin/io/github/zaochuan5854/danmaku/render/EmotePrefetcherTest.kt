@@ -118,7 +118,7 @@ class EmotePrefetcherTest {
     }
 
     @Test
-    fun `prefetch stops after the byte budget is used`() = runTest {
+    fun `prefetch stops after the cumulative byte budget is used`() = runTest {
         repeat(10) { server.enqueue(MockResponse.Builder().body("0123456789").build()) }
         val client = localClient()
         val fetcher = EmoteFetcher(
@@ -131,6 +131,11 @@ class EmotePrefetcherTest {
         val prefetcher = EmotePrefetcher(fetcher, scope, { true }, maxConcurrent = 1, maxBytes = 25L)
         try {
             prefetcher.prefetch(targets(10))
+            advanceUntilIdle()
+            assertEquals(3, server.requestCount)
+
+            // 上限は累計。一覧が更新されて呼び直されても、もう落とさない。
+            prefetcher.prefetch(targets(10, prefix = "f"))
             advanceUntilIdle()
             assertEquals(3, server.requestCount)
         } finally {
