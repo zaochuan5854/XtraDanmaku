@@ -7,6 +7,8 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import io.github.zaochuan5854.danmaku.DanmakuMessage
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlinx.coroutines.async
@@ -20,13 +22,13 @@ import okhttp3.OkHttpClient
  * - 1 行。文字は太字、縁取り ([Paint.Style.STROKE]、太さは文字サイズの 1/8、[Paint.Join.ROUND]) を
  *   描いてから塗りを重ねる。
  * - エモートは文字の高さ (文字サイズの 1.2 倍) に合わせて縦横比を保って行の中央に置く。文字と縁取りの
- *   ビットマップには描き込まず、透明な場所を空けて [EmotePlacement] として返す。縁取りはしない。
+ *   被覆率には描き込まず、透明な場所を空けて [EmotePlacement] として返す。縁取りはしない。
  * - エモート画像は [httpClient] で取得し、メモリと `context.cacheDir/danmaku_emotes/` にキャッシュする。
  *   描く高さ以上で最小の解像度の URL を選ぶ。取得は最大 300ms 待ち、間に合わなければエモート名を
  *   文字として描く (取得は裏で続ける)。[CommentStyle.showEmotes] が false なら取得しない。
  * - 幅の上限は [MAX_BITMAP_WIDTH] px。超える場合は末尾を切り詰めて「…」を付ける。
- * - 返すビットマップは [Bitmap.Config.ARGB_8888] の通常の (HARDWARE ではない) ビットマップ。
- *   文字がなければ (エモートだけのコメントなど) `textBitmap` は null。
+ * - 文字は色を持たず、塗りの被覆率 (R) と縁取りの被覆率 (G) を [TextCoverage] (RG8) で返す。
+ *   文字がなければ (エモートだけのコメントなど) `textCoverage` は null。
  * - 本文が空白だけなら null。
  *
  * スレッド:
@@ -49,14 +51,22 @@ class DefaultCommentRasterizer(
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT_BOLD
         style = Paint.Style.FILL
+        color = OPAQUE_BLACK
     }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT_BOLD
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
+        color = OPAQUE_BLACK
     }
     private val fontMetrics = Paint.FontMetrics()
     private val canvas = Canvas()
+
+    // 塗り・縁取りの被覆率を描く使い回しの ALPHA_8 ビットマップ。
+    private var fillScratch: Bitmap? = null
+    private var strokeScratch: Bitmap? = null
+    private var fillTransferBuffer: ByteBuffer? = null
+    private var strokeTransferBuffer: ByteBuffer? = null
 
     private val items = ArrayList<LayoutItem>()
     private var itemCount = 0
@@ -103,9 +113,7 @@ class DefaultCommentRasterizer(
         val padding = outlineWidth
 
         fillPaint.textSize = textSize
-        fillPaint.color = style.textColorArgb
         strokePaint.textSize = textSize
-        strokePaint.color = style.outlineColorArgb
         strokePaint.strokeWidth = outlineWidth
         fillPaint.getFontMetrics(fontMetrics)
         val textHeight = fontMetrics.descent - fontMetrics.ascent
@@ -166,32 +174,8 @@ class DefaultCommentRasterizer(
             }
         }
 
-        val textBitmap: Bitmap? = if (hasText) {
-            val bitmap = Bitmap.createBitmap(commentWidth, commentHeight, Bitmap.Config.ARGB_8888)
-            canvas.setBitmap(bitmap)
-
-            // まずすべての文字の縁取りを描く。
-            var x = padding
-            for (i in 0 until itemCount) {
-                val item = items[i]
-                val text = item.text
-                if (item.emoteKey == null && text != null) {
-                    canvas.drawText(text, x, baseline, strokePaint)
-                }
-                x += item.width
-            }
-            // 塗りを重ねる。エモートの場所は透明のまま残す。
-            x = padding
-            for (i in 0 until itemCount) {
-                val item = items[i]
-                val text = item.text
-                if (item.emoteKey == null && text != null) {
-                    canvas.drawText(text, x, baseline, fillPaint)
-                }
-                x += item.width
-            }
-            canvas.setBitmap(null)
-            bitmap
+        val textCoverage: TextCoverage? = if (hasText) {
+            rasterizeCoverage(commentWidth, commentHeight, baseline, padding)
         } else {
             null
         }
@@ -226,9 +210,110 @@ class DefaultCommentRasterizer(
         return RasterizedComment(
             width = commentWidth,
             height = commentHeight,
-            textBitmap = textBitmap,
+            textCoverage = textCoverage,
             emotes = emotes,
         )
+    }
+
+    /**
+     * 文字の縁取りと塗りを別々の ALPHA_8 ビットマップに描き、RG8 の被覆率バッファへ詰める。
+     * ビットマップと Canvas は使い回し、必要に応じて大きくする。
+     */
+    private fun rasterizeCoverage(
+        width: Int,
+        height: Int,
+        baseline: Float,
+        padding: Float,
+    ): TextCoverage {
+        ensureScratchBitmaps(width, height)
+        val fill = fillScratch!!
+        val stroke = strokeScratch!!
+        fill.eraseColor(0)
+        stroke.eraseColor(0)
+
+        try {
+            // 縁取りの被覆率。
+            canvas.setBitmap(stroke)
+            var x = padding
+            for (i in 0 until itemCount) {
+                val item = items[i]
+                val text = item.text
+                if (item.emoteKey == null && text != null) {
+                    canvas.drawText(text, x, baseline, strokePaint)
+                }
+                x += item.width
+            }
+            // 塗りの被覆率。エモートの場所は 0 のまま残す。
+            canvas.setBitmap(fill)
+            x = padding
+            for (i in 0 until itemCount) {
+                val item = items[i]
+                val text = item.text
+                if (item.emoteKey == null && text != null) {
+                    canvas.drawText(text, x, baseline, fillPaint)
+                }
+                x += item.width
+            }
+        } finally {
+            canvas.setBitmap(null)
+        }
+
+        val fillRowBytes = fill.rowBytes
+        val strokeRowBytes = stroke.rowBytes
+        ensureTransferBuffers(fillRowBytes * fill.height, strokeRowBytes * stroke.height)
+        val fillBuffer = fillTransferBuffer!!
+        val strokeBuffer = strokeTransferBuffer!!
+        fillBuffer.clear()
+        fill.copyPixelsToBuffer(fillBuffer)
+        strokeBuffer.clear()
+        stroke.copyPixelsToBuffer(strokeBuffer)
+
+        val coverage = TextCoverage.acquire(width, height, sharedCoverageBufferPool)
+        try {
+            CoverageInterleave.interleave(
+                fill = fillBuffer,
+                fillRowBytes = fillRowBytes,
+                outline = strokeBuffer,
+                outlineRowBytes = strokeRowBytes,
+                width = width,
+                height = height,
+                out = coverage.buffer,
+            )
+        } catch (t: Throwable) {
+            coverage.release()
+            throw t
+        }
+        return coverage
+    }
+
+    private fun ensureScratchBitmaps(width: Int, height: Int) {
+        val currentFill = fillScratch
+        val currentStroke = strokeScratch
+        if (currentFill != null && currentStroke != null &&
+            currentFill.width >= width && currentFill.height >= height
+        ) {
+            return
+        }
+        val oldWidth = currentFill?.width ?: 0
+        val oldHeight = currentFill?.height ?: 0
+        if (currentFill != null && !currentFill.isRecycled) currentFill.recycle()
+        if (currentStroke != null && !currentStroke.isRecycled) currentStroke.recycle()
+        val scratchWidth = maxOf(width, oldWidth)
+        val scratchHeight = maxOf(height, oldHeight)
+        fillScratch = Bitmap.createBitmap(scratchWidth, scratchHeight, Bitmap.Config.ALPHA_8)
+        strokeScratch = Bitmap.createBitmap(scratchWidth, scratchHeight, Bitmap.Config.ALPHA_8)
+    }
+
+    private fun ensureTransferBuffers(fillBytes: Int, strokeBytes: Int) {
+        val existingFill = fillTransferBuffer
+        if (existingFill == null || existingFill.capacity() < fillBytes) {
+            fillTransferBuffer = ByteBuffer.allocateDirect(fillBytes).order(ByteOrder.nativeOrder())
+        }
+        val existingStroke = strokeTransferBuffer
+        if (existingStroke == null || existingStroke.capacity() < strokeBytes) {
+            strokeTransferBuffer =
+                ByteBuffer.allocateDirect(strokeBytes).order(ByteOrder.nativeOrder())
+        }
     }
 
     private suspend fun loadEmoteBitmaps(
@@ -377,12 +462,13 @@ class DefaultCommentRasterizer(
     }
 
     companion object {
-        /** 返すビットマップの幅の上限 (px)。GPU のテクスチャ上限を超えないため。 */
+        /** 返すテクスチャの幅の上限 (px)。GPU のテクスチャ上限を超えないため。 */
         const val MAX_BITMAP_WIDTH: Int = 4096
 
         /** エモート画像の取得を待つ最大時間 (ミリ秒)。 */
         const val EMOTE_FETCH_TIMEOUT_MS: Long = 300L
 
+        private const val OPAQUE_BLACK: Int = 0xFF000000.toInt()
         private const val EMOTE_CACHE_DIR_NAME = "danmaku_emotes"
         private const val OUTLINE_WIDTH_RATIO = 1f / 8f
         private const val EMOTE_HEIGHT_RATIO = 1.2f

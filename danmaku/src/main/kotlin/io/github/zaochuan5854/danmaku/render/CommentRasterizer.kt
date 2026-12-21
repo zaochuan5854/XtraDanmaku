@@ -7,8 +7,8 @@ import io.github.zaochuan5854.danmaku.DanmakuMessage
  * コメントの見た目。
  *
  * @property textSizePx 文字サイズ (px)。
- * @property textColorArgb 文字の色 (ARGB、アルファ 0xFF)。
- * @property outlineColorArgb 縁取りの色 (ARGB、アルファ 0xFF)。
+ * @property textColorArgb 文字の色 (ARGB、アルファ 0xFF)。描画側 ([CommentRenderer.setTextColors]) が使う。
+ * @property outlineColorArgb 縁取りの色 (ARGB、アルファ 0xFF)。描画側 ([CommentRenderer.setTextColors]) が使う。
  * @property showEmotes false ならエモートを画像にせず、エモート名の文字として描く。
  */
 data class CommentStyle(
@@ -44,14 +44,15 @@ class EmotePlacement(
  *
  * @property width コメントの幅 (px)。配置計算の w。
  * @property height コメントの高さ (px)。配置計算の h。
- * @property textBitmap 文字と縁取り。サイズは [width] × [height]。エモートの場所は透明 (プレースホルダー)。
- *   文字がない (エモートだけのコメント) なら null。所有権は受け取った側に移る。
+ * @property textCoverage 文字と縁取りの被覆率 (RG8)。サイズは [width] × [height]。エモートの場所は 0
+ *   (プレースホルダー)。文字がない (エモートだけのコメント) なら null。所有権は受け取った側に移り、
+ *   不要になったら [TextCoverage.release] を呼ぶ。
  * @property emotes コメント内のエモート。[CommentStyle.showEmotes] が false なら空。
  */
 class RasterizedComment(
     val width: Int,
     val height: Int,
-    val textBitmap: Bitmap?,
+    val textCoverage: TextCoverage?,
     val emotes: List<EmotePlacement>,
 )
 
@@ -74,7 +75,7 @@ class EmoteImages(val bitmaps: Map<String, Bitmap>) {
  *    (Paint などを使い回すため、ラスタライズ用の 1 本のワーカーから順に呼ぶ)。
  *
  * 描き方:
- * - 1 行。縁取りを描いてから塗りを描く。
+ * - 1 行。縁取りと塗りを別々の被覆率プレーン (RG8 の G / R) に描く。
  * - エモートは文字に描き込まず、透明な場所を空けて [RasterizedComment.emotes] で返す。
  *   [EmoteImages] に画像がないエモートは、エモート名を文字として描く。
  */

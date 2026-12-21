@@ -41,10 +41,26 @@ internal class ShelfAllocator(
     private var shelfY = 0
     private var shelfHeight = 0
     private var shelfX = 0
+    private var usedArea: Long = 0L
 
     /** 現在割り当てられている矩形の数。0 ならページは空。 */
     var usedCount: Int = 0
         private set
+
+    /** 割り当て済みの箱 (余白込み) の面積の合計 (px²)。 */
+    val usedAreaPx: Long
+        get() = usedArea
+
+    /** ページ全体に対する割り当て済みの面積の割合 (0..1)。 */
+    val usedAreaRatio: Float
+        get() {
+            val total = width.toLong() * height
+            return if (total == 0L) 0f else usedArea.toFloat() / total
+        }
+
+    /** 空き矩形の数 (断片化の指標)。 */
+    val freeRectCount: Int
+        get() = freeRects.size
 
     /**
      * 内容サイズ [contentWidth] × [contentHeight] の矩形を割り当てる。
@@ -57,6 +73,7 @@ internal class ShelfAllocator(
         val bw = contentWidth + 2 * padding
         val bh = contentHeight + 2 * padding
         if (bw > width || bh > height) return null
+        val boxArea = bw.toLong() * bh
 
         // 空き領域から、余りが最も小さいものを選ぶ (best-fit)。
         var bestIndex = -1
@@ -77,6 +94,7 @@ internal class ShelfAllocator(
             val boxY = r.y
             splitRemainder(r, bw, bh)
             usedCount++
+            usedArea += boxArea
             return Region(boxX + padding, boxY + padding, contentWidth, contentHeight)
         }
 
@@ -86,6 +104,7 @@ internal class ShelfAllocator(
             val boxY = shelfY
             shelfX += bw
             usedCount++
+            usedArea += boxArea
             return Region(boxX + padding, boxY + padding, contentWidth, contentHeight)
         }
 
@@ -96,6 +115,7 @@ internal class ShelfAllocator(
             shelfHeight = bh
             shelfX = bw
             usedCount++
+            usedArea += boxArea
             return Region(padding, newY + padding, contentWidth, contentHeight)
         }
         return null
@@ -110,6 +130,7 @@ internal class ShelfAllocator(
         val boxH = region.height + 2 * padding
         if (boxX < 0 || boxY < 0 || boxX + boxW > width || boxY + boxH > height) return
         usedCount--
+        usedArea = (usedArea - boxW.toLong() * boxH).coerceAtLeast(0L)
         addFree(boxX, boxY, boxW, boxH)
     }
 
@@ -120,6 +141,7 @@ internal class ShelfAllocator(
         shelfHeight = 0
         shelfX = 0
         usedCount = 0
+        usedArea = 0L
     }
 
     private fun splitRemainder(r: FreeRect, bw: Int, bh: Int) {

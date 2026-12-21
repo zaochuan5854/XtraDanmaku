@@ -127,6 +127,36 @@ class ShelfAllocatorTest {
     }
 
     @Test
+    fun statsTrackUsedAreaAndFreeRects() {
+        val allocator = ShelfAllocator(100, 100, padding = 1)
+        assertEquals(0f, allocator.usedAreaRatio, 0f)
+        assertEquals(0, allocator.freeRectCount)
+
+        val a = allocator.allocate(20, 10)!!
+        // 箱は 22 x 12 = 264 px²。
+        assertEquals(264L, allocator.usedAreaPx)
+        assertEquals(0.0264f, allocator.usedAreaRatio, 1e-6f)
+        assertEquals(0, allocator.freeRectCount)
+
+        val b = allocator.allocate(30, 10)!!
+        assertEquals(264L + 32L * 12L, allocator.usedAreaPx)
+        assertEquals(2, allocator.usedCount)
+
+        allocator.free(a)
+        assertEquals(32L * 12L, allocator.usedAreaPx)
+        assertEquals(1, allocator.freeRectCount)
+
+        allocator.free(b)
+        assertEquals(0L, allocator.usedAreaPx)
+        assertEquals(0f, allocator.usedAreaRatio, 0f)
+        assertEquals(1, allocator.freeRectCount)
+
+        allocator.reset()
+        assertEquals(0L, allocator.usedAreaPx)
+        assertEquals(0, allocator.freeRectCount)
+    }
+
+    @Test
     fun resetReturnsToEmptyPage() {
         val allocator = ShelfAllocator(100, 100, padding = 1)
         // 断片化させる: 幅の違う矩形を詰めてから飛び飛びに解放する。
