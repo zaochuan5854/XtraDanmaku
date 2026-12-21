@@ -166,4 +166,17 @@ object EngineMath {
         if (delta <= 0L) return nowUptimeMillis
         return nowUptimeMillis + delta / NANOS_PER_MILLI
     }
+
+    /** 1 回のテクスチャ転送まとめ処理 (drain) に使う時間予算の上限 (2ms)。 */
+    const val MAX_DRAIN_BUDGET_NANOS: Long = 2_000_000L
+
+    /**
+     * テクスチャ転送待ちのコメントをまとめて処理する 1 回の時間予算 (ナノ秒)。
+     * vsync 周期 [vsyncPeriodNanos] の 1/4 と [MAX_DRAIN_BUDGET_NANOS] の小さいほう。
+     * 周期が不明 (0 以下) なら上限の 2ms。
+     */
+    fun drainBudgetNanos(vsyncPeriodNanos: Long): Long {
+        if (vsyncPeriodNanos <= 0L) return MAX_DRAIN_BUDGET_NANOS
+        return minOf(vsyncPeriodNanos / 4L, MAX_DRAIN_BUDGET_NANOS)
+    }
 }

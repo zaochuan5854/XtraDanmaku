@@ -331,6 +331,19 @@ class EngineMathTest {
     }
 
     @Test
+    fun drainBudgetIsQuarterVsyncCappedAtTwoMilliseconds() {
+        // 60Hz / 120Hz は 1/4 が 2ms を超えるので上限の 2ms。
+        assertEquals(2_000_000L, EngineMath.drainBudgetNanos(EngineMath.vsyncPeriodNanos(60f)))
+        assertEquals(2_000_000L, EngineMath.drainBudgetNanos(EngineMath.vsyncPeriodNanos(120f)))
+        // 240Hz (4_166_666ns) の 1/4。
+        assertEquals(1_041_666L, EngineMath.drainBudgetNanos(EngineMath.vsyncPeriodNanos(240f)))
+        assertEquals(1_000_000L, EngineMath.drainBudgetNanos(4_000_000L))
+        // vsync 周期が不明なら 2ms。
+        assertEquals(2_000_000L, EngineMath.drainBudgetNanos(0L))
+        assertEquals(2_000_000L, EngineMath.drainBudgetNanos(-1L))
+    }
+
+    @Test
     fun divisorPacingKeepsIntegerVsyncIntervalsEvenOnRealPeriod() {
         val period = 8_353_333L
         var lastDrawn = EngineMath.NO_PREVIOUS_FRAME_NANOS

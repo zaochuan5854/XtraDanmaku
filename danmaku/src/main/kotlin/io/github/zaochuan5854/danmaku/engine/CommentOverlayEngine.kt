@@ -137,7 +137,7 @@ class CommentOverlayEngine(
     private var presentationDueNanos = 0L
     private var pendingPresentationTimeNanos = 0L
     private var pendingDueNanos = 0L
-    private val pendingComments = ArrayDeque<PendingComment>()
+    private val pendingComments = PendingCommentQueue<PendingComment>(System::nanoTime)
 
     private class PendingComment(
         val generation: Long,
@@ -149,6 +149,8 @@ class CommentOverlayEngine(
     }
 
     private val presentFrameRunnable = Runnable { onPresentFrame() }
+
+    private val pendingDrainRunnable = Runnable { drainPendingComments() }
 
     private val phaseCallback = Choreographer.FrameCallback { frameTimeNanos ->
         onPhaseCalibrated(frameTimeNanos)
@@ -599,35 +601,60 @@ class CommentOverlayEngine(
             return
         }
         if (usingPresentPacing && frameLoopRunning) {
-            pendingComments.addLast(PendingComment(generation, comment))
+            pendingComments.addLast(
+                item = PendingComment(generation, comment),
+                maxSize = effective.maxComments,
+            ) { dropped -> recycleTextBitmap(dropped.comment) }
             return
         }
         onCommentReadyNow(generation, comment)
     }
 
     private fun drainPendingComments() {
-        if (pendingComments.isEmpty()) return
+        if (pendingComments.isEmpty) return
         Trace.beginSection(TRACE_DRAIN)
         try {
-            while (pendingComments.isNotEmpty()) {
-                val pending = pendingComments.removeFirst()
-                if (released || !renderingEnabled || pending.generation != activeGeneration.get() ||
-                    !hasValidSize
-                ) {
-                    recycleTextBitmap(pending.comment)
-                    continue
-                }
-                onCommentReadyNow(pending.generation, pending.comment)
-            }
+            pendingComments.drain(
+                budgetNanos = EngineMath.drainBudgetNanos(appliedVsyncPeriodNanos),
+                canUpload = { pending -> canUploadPending(pending) },
+                upload = { pending -> onCommentReadyNow(pending.generation, pending.comment) },
+                onDrop = { pending -> recycleTextBitmap(pending.comment) },
+            )
         } finally {
             Trace.endSection()
         }
+        scheduleFollowUpDrainIfNeeded()
+    }
+
+    /** 転送前に、もう表示できない (古い・最大同時表示数を超えた) 待機コメントかを判定する。 */
+    private fun canUploadPending(pending: PendingComment): Boolean {
+        if (released || !renderingEnabled || pending.generation != activeGeneration.get() ||
+            !hasValidSize
+        ) {
+            return false
+        }
+        return activeCount < effective.maxComments
+    }
+
+    /**
+     * drain の予算切れで残ったコメントを、次のフレームが drain を呼ばない状態でも処理する。
+     * PRESENT 方式のフレームループが動いていれば次の [onPresentFrame] が処理する。
+     * Choreographer へのフォールバック中・ループ停止中はエンジンスレッドに follow-up を積む。
+     */
+    private fun scheduleFollowUpDrainIfNeeded() {
+        if (pendingComments.isEmpty) return
+        if (released) {
+            dropPendingComments()
+            return
+        }
+        if (frameLoopRunning && usingPresentPacing) return
+        engineHandler.removeCallbacks(pendingDrainRunnable)
+        engineHandler.post(pendingDrainRunnable)
     }
 
     private fun dropPendingComments() {
-        while (pendingComments.isNotEmpty()) {
-            recycleTextBitmap(pendingComments.removeFirst().comment)
-        }
+        engineHandler.removeCallbacks(pendingDrainRunnable)
+        pendingComments.clear { pending -> recycleTextBitmap(pending.comment) }
     }
 
     private fun onCommentReadyNow(generation: Long, comment: RasterizedComment) {
