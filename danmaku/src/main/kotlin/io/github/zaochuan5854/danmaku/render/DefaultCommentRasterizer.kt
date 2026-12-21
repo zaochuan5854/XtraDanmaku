@@ -5,11 +5,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import io.github.zaochuan5854.danmaku.DanmakuEmote
 import io.github.zaochuan5854.danmaku.DanmakuMessage
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -81,6 +83,69 @@ class DefaultCommentRasterizer(
         }
         val bitmaps = loadEmoteBitmaps(splitComment(message), textSize * EMOTE_HEIGHT_RATIO)
         return if (bitmaps.isEmpty()) EmoteImages.EMPTY else EmoteImages(bitmaps)
+    }
+
+    override fun peekEmotes(message: DanmakuMessage, style: CommentStyle): EmoteImages? =
+        peekEmoteImages(message, style, requireAll = true)
+
+    override fun peekAvailableEmotes(message: DanmakuMessage, style: CommentStyle): EmoteImages =
+        peekEmoteImages(message, style, requireAll = false) ?: EmoteImages.EMPTY
+
+    /** メモリキャッシュだけを見てエモート画像を集める。待たずに描けるかの判定にも使う。 */
+    private fun peekEmoteImages(
+        message: DanmakuMessage,
+        style: CommentStyle,
+        requireAll: Boolean,
+    ): EmoteImages? {
+        val textSize = style.textSizePx
+        if (!style.showEmotes || message.emotes.isEmpty() || message.text.isBlank() ||
+            !textSize.isFinite() || textSize <= 0f
+        ) {
+            return EmoteImages.EMPTY
+        }
+        val lookups = emoteLookups(splitComment(message), textSize * EMOTE_HEIGHT_RATIO)
+        if (lookups.isEmpty()) return EmoteImages.EMPTY
+        val bitmaps = HashMap<String, Bitmap>(lookups.size * 2)
+        for (lookup in lookups) {
+            val selected = lookup.target
+            val cached = EmoteUrls.selectCachedTarget(lookup.emote, selected) { candidate ->
+                emoteStore.peekBitmap(candidate) != null
+            }
+            val bitmap = cached?.let { emoteStore.peekBitmap(it) }
+            if (bitmap == null) {
+                if (requireAll) return null
+            } else {
+                // 大きい解像度で代用した場合も、rasterize が選んだ解像度のキーで引けるようにする。
+                bitmaps[selected.cacheKey] = bitmap
+            }
+        }
+        return if (bitmaps.isEmpty()) EmoteImages.EMPTY else EmoteImages(bitmaps)
+    }
+
+    /** ディスクキャッシュを [maxBytes] 以下に縮める (セッション開始時に裏で呼ぶ)。 */
+    internal fun trimDiskCache(maxBytes: Long = EmoteFetcher.DISK_CACHE_MAX_BYTES): Long =
+        emoteStore.trimDiskCache(maxBytes)
+
+    /** このラスタライザーのエモートキャッシュを共有する先読みを作る。 */
+    internal fun createPrefetcher(
+        scope: CoroutineScope,
+        isNetworkUnmetered: () -> Boolean,
+    ): EmotePrefetcher = emoteStore.createPrefetcher(scope, isNetworkUnmetered)
+
+    private class EmoteLookup(val emote: DanmakuEmote, val target: EmoteTarget)
+
+    private fun emoteLookups(
+        segments: List<CommentSegment>,
+        emoteHeight: Float,
+    ): List<EmoteLookup> {
+        val lookups = LinkedHashMap<String, EmoteLookup>()
+        for (segment in segments) {
+            if (segment is CommentSegment.Emote) {
+                val target = EmoteUrls.selectTarget(segment.emote, emoteHeight) ?: continue
+                lookups.putIfAbsent(target.cacheKey, EmoteLookup(segment.emote, target))
+            }
+        }
+        return lookups.values.toList()
     }
 
     override fun rasterize(
@@ -311,26 +376,39 @@ class DefaultCommentRasterizer(
         segments: List<CommentSegment>,
         emoteHeight: Float,
     ): Map<String, Bitmap> {
-        val targets = LinkedHashMap<String, EmoteTarget>()
-        for (segment in segments) {
-            if (segment is CommentSegment.Emote) {
-                val target = EmoteUrls.selectTarget(segment.emote, emoteHeight) ?: continue
-                targets.putIfAbsent(target.cacheKey, target)
-            }
-        }
-        if (targets.isEmpty()) return emptyMap()
+        val lookups = emoteLookups(segments, emoteHeight)
+        if (lookups.isEmpty()) return emptyMap()
 
         return coroutineScope {
-            val targetList = targets.values.toList()
-            val bitmaps = targetList.map { target ->
-                async { emoteStore.getBitmap(target, EMOTE_FETCH_TIMEOUT_MS) }
+            val bitmaps = lookups.map { lookup ->
+                async { loadEmoteBitmap(lookup) }
             }.awaitAll()
             val result = HashMap<String, Bitmap>()
-            for (i in targetList.indices) {
-                bitmaps[i]?.let { result[targetList[i].cacheKey] = it }
+            for (i in lookups.indices) {
+                bitmaps[i]?.let { result[lookups[i].target.cacheKey] = it }
             }
             result
         }
+    }
+
+    /**
+     * 1 個分のエモート画像を揃える。選んだ解像度がメモリ・ディスクに無くても、より大きい解像度が
+     * キャッシュにあればそれを使う。どれもキャッシュに無ければ選んだ解像度を取得する。
+     */
+    private suspend fun loadEmoteBitmap(lookup: EmoteLookup): Bitmap? {
+        val selected = lookup.target
+        val memory = EmoteUrls.selectCachedTarget(lookup.emote, selected) { candidate ->
+            emoteStore.peekBitmap(candidate) != null
+        }
+        memory?.let { emoteStore.peekBitmap(it) }?.let { return it }
+
+        val disk = EmoteUrls.selectCachedTarget(lookup.emote, selected) { candidate ->
+            emoteStore.hasOnDisk(candidate)
+        }
+        if (disk != null) {
+            emoteStore.getCachedBitmap(disk)?.let { return it }
+        }
+        return emoteStore.getBitmap(selected, EMOTE_FETCH_TIMEOUT_MS)
     }
 
     /**

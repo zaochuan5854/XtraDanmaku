@@ -31,21 +31,28 @@ class EmoteFetcher(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val lock = Any()
+    private val diskLock = Any()
     private val inFlight = HashMap<String, Deferred<ByteArray?>>()
 
     /**
      * [key] の [scale] 版エモート画像 ([url] から取得) の取得を開始し、
      * 結果 (失敗なら null) を待てる [Deferred] を返す。
      * 同じキー・解像度の取得が進行中なら、同じ [Deferred] を返す。
+     * [lowPriority] が true なら、通信するスレッドの優先度を下げる (先読み用)。
      */
-    fun fetchAsync(key: String, scale: EmoteScale, url: String): Deferred<ByteArray?> {
+    fun fetchAsync(
+        key: String,
+        scale: EmoteScale,
+        url: String,
+        lowPriority: Boolean = false,
+    ): Deferred<ByteArray?> {
         val cacheKey = EmoteUrls.cacheKey(key, scale)
         synchronized(lock) {
             inFlight[cacheKey]?.let { return it }
         }
 
         val created = scope.async(start = CoroutineStart.LAZY) {
-            load(key, scale, url)
+            if (lowPriority) loadLowPriority(key, scale, url) else load(key, scale, url)
         }
         val raced = synchronized(lock) {
             val existing = inFlight[cacheKey]
@@ -80,9 +87,60 @@ class EmoteFetcher(
         scope.cancel()
     }
 
+    /** [key] の [scale] 版がディスクキャッシュにあるか。任意のスレッドから呼んでよい。 */
+    fun hasCachedFile(key: String, scale: EmoteScale): Boolean {
+        val file = diskCacheFile(key, scale)
+        return try {
+            file.isFile && file.length() > 0L
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    /** ディスクキャッシュだけから [key] の [scale] 版を読む (通信しない)。ヒットしたら更新時刻を付ける。 */
+    internal fun readCached(key: String, scale: EmoteScale): ByteArray? {
+        val file = diskCacheFile(key, scale)
+        return readFromDisk(file)?.also { touch(file) }
+    }
+
+    /**
+     * ディスクキャッシュを合計 [maxBytes] 以下になるまで、最終更新時刻が古い順に消す。
+     * 削除した合計バイト数を返す。任意のスレッドから呼んでよい。
+     */
+    fun trimDiskCache(maxBytes: Long = DISK_CACHE_MAX_BYTES): Long {
+        if (maxBytes < 0L) return 0L
+        return synchronized(diskLock) {
+            val files = try {
+                diskCacheDir.listFiles()?.filter { it.isFile }
+            } catch (_: SecurityException) {
+                null
+            } ?: return@synchronized 0L
+            var total = 0L
+            for (file in files) total += file.length()
+            if (total <= maxBytes) return@synchronized 0L
+            val ordered = files.sortedWith(compareBy<File>({ it.lastModified() }, { it.name }))
+            var freed = 0L
+            for (file in ordered) {
+                if (total <= maxBytes) break
+                val size = file.length()
+                if (file.delete()) {
+                    total -= size
+                    freed += size
+                }
+            }
+            freed
+        }
+    }
+
+    private fun diskCacheFile(key: String, scale: EmoteScale): File =
+        File(diskCacheDir, EmoteUrls.diskCacheFileName(key, scale))
+
     private fun load(key: String, scale: EmoteScale, url: String): ByteArray? {
-        val cacheFile = File(diskCacheDir, EmoteUrls.diskCacheFileName(key, scale))
-        readFromDisk(cacheFile)?.let { return it }
+        val cacheFile = diskCacheFile(key, scale)
+        readFromDisk(cacheFile)?.let {
+            touch(cacheFile)
+            return it
+        }
         if (url.isBlank()) return null
 
         return try {
@@ -105,6 +163,41 @@ class EmoteFetcher(
         }
     }
 
+    /** 先読み用。取得スレッドの優先度を下げて [load] する (終わったら元に戻す)。 */
+    private fun loadLowPriority(key: String, scale: EmoteScale, url: String): ByteArray? {
+        val thread = Thread.currentThread()
+        val previousPriority = try {
+            thread.priority
+        } catch (_: SecurityException) {
+            return load(key, scale, url)
+        }
+        val changed = try {
+            if (previousPriority > Thread.MIN_PRIORITY) {
+                thread.priority = Thread.MIN_PRIORITY
+                true
+            } else {
+                false
+            }
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+        try {
+            return load(key, scale, url)
+        } finally {
+            if (changed) {
+                try {
+                    thread.priority = previousPriority
+                } catch (_: SecurityException) {
+                    // 戻せなくても続行する。
+                } catch (_: IllegalArgumentException) {
+                    // 同上。
+                }
+            }
+        }
+    }
+
     private fun readFromDisk(file: File): ByteArray? {
         return try {
             if (file.isFile && file.length() > 0L) file.readBytes() else null
@@ -115,20 +208,36 @@ class EmoteFetcher(
         }
     }
 
-    private fun writeToDisk(file: File, bytes: ByteArray) {
+    /** ディスクキャッシュの LRU 用に最終更新時刻を更新する。 */
+    private fun touch(file: File) {
         try {
-            val dir = file.parentFile ?: return
-            if (!dir.isDirectory && !dir.mkdirs()) return
-            val temp = File(dir, "${file.name}.tmp")
-            temp.writeBytes(bytes)
-            if (!temp.renameTo(file)) {
-                file.writeBytes(bytes)
-                temp.delete()
-            }
-        } catch (_: IOException) {
-            // ディスクキャッシュは失敗しても続行する。
+            file.setLastModified(System.currentTimeMillis())
         } catch (_: SecurityException) {
-            // 同上。
+            // 更新できなくても読み出しはできる。
         }
+    }
+
+    private fun writeToDisk(file: File, bytes: ByteArray) {
+        synchronized(diskLock) {
+            try {
+                val dir = file.parentFile ?: return
+                if (!dir.isDirectory && !dir.mkdirs()) return
+                val temp = File(dir, "${file.name}.tmp")
+                temp.writeBytes(bytes)
+                if (!temp.renameTo(file)) {
+                    file.writeBytes(bytes)
+                    temp.delete()
+                }
+            } catch (_: IOException) {
+                // ディスクキャッシュは失敗しても続行する。
+            } catch (_: SecurityException) {
+                // 同上。
+            }
+        }
+    }
+
+    companion object {
+        /** ディスクキャッシュの上限 (50MB)。 */
+        const val DISK_CACHE_MAX_BYTES: Long = 50L * 1024L * 1024L
     }
 }

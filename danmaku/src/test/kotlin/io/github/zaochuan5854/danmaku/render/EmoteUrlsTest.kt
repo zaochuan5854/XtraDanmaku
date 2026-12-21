@@ -86,6 +86,49 @@ class EmoteUrlsTest {
     }
 
     @Test
+    fun largerCachedScaleIsUsedWhenSelectedScaleIsMissing() {
+        val full = emote()
+        val selected = EmoteUrls.selectTarget(full, 20f)!!
+        assertEquals(EmoteScale.X1, selected.scale)
+        assertEquals(
+            listOf(EmoteScale.X1, EmoteScale.X2, EmoteScale.X4),
+            EmoteUrls.candidateTargets(full, selected).map { it.scale },
+        )
+        assertEquals(
+            EmoteUrls.cacheKey("twitch:25", EmoteScale.X2),
+            EmoteUrls.selectCachedTarget(full, selected) {
+                it.scale == EmoteScale.X2 || it.scale == EmoteScale.X4
+            }?.cacheKey,
+        )
+        assertEquals(
+            EmoteUrls.cacheKey("twitch:25", EmoteScale.X4),
+            EmoteUrls.selectCachedTarget(full, selected) { it.scale == EmoteScale.X4 }?.cacheKey,
+        )
+        assertNull(EmoteUrls.selectCachedTarget(full, selected) { false })
+
+        val selected2 = EmoteUrls.selectTarget(full, 40f)!!
+        assertEquals(EmoteScale.X2, selected2.scale)
+        assertEquals(
+            listOf(EmoteScale.X2, EmoteScale.X4),
+            EmoteUrls.candidateTargets(full, selected2).map { it.scale },
+        )
+
+        val selected4 = EmoteUrls.selectTarget(full, 80f)!!
+        assertEquals(EmoteScale.X4, selected4.scale)
+        assertEquals(
+            listOf(EmoteScale.X4),
+            EmoteUrls.candidateTargets(full, selected4).map { it.scale },
+        )
+
+        val missing2x = emote(url2x = null)
+        val small = EmoteUrls.selectTarget(missing2x, 20f)!!
+        assertEquals(
+            listOf(EmoteScale.X1, EmoteScale.X4),
+            EmoteUrls.candidateTargets(missing2x, small).map { it.scale },
+        )
+    }
+
+    @Test
     fun cacheKeyIncludesEmoteKeyAndScale() {
         val key = EmoteUrls.cacheKey("twitch:25", EmoteScale.X2)
         assertEquals("twitch:25_2x", key)

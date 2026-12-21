@@ -36,13 +36,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * 受信したコメントをビットマップ化し、配置計算 (danmaku-core) を経て描画するエンジン。
@@ -50,8 +47,9 @@ import kotlinx.coroutines.sync.withLock
  * スレッド:
  * - 公開メソッドはすべてメインスレッドから呼ばれる。
  * - [CommentRenderer] のメソッドと [DanmakuField] の操作は、専用の [HandlerThread] (エンジンスレッド) だけで行う。
- * - 供給元の Flow の収集とビットマップ化は、1 本のワーカー
- *   (`Dispatchers.Default.limitedParallelism(1)`) で順番に行う。
+ * - 供給元の Flow の収集と rasterize は、1 本のワーカー
+ *   (`Dispatchers.Default.limitedParallelism(1)`) で順番に行う。エモート画像の読み込み
+ *   (`loadEmotes`) だけは別の IO コルーチンで並行に待ち、終わったらワーカーに戻して rasterize する。
  * - 描画ループはエンジンスレッドで回す。既定の [FramePacing.PRESENT] では、次に表示する
  *   vsync の手前に Handler の 1 回の起床で描き、`EGL_ANDROID_presentation_time` で表示時刻を
  *   指定する (GL 版で拡張が使えるとき)。Canvas 版や拡張が使えない端末では
@@ -94,10 +92,37 @@ class CommentOverlayEngine(
     private var sourceJob: Job? = null
 
     /**
-     * [CommentRasterizer.rasterize] は同時に呼べない (Paint などを使い回す)。loadEmotes で suspend している間に
-     * start() で置き換えた新しい供給元が同じワーカーで動き出すことがあるため、念のため排他する。
+     * [CommentRasterizer.rasterize] は同時に呼べない (Paint などを使い回す)。
+     * rasterize は 1 本のワーカーから呼ぶが、念のため排他する。
      */
     private val rasterizeMutex = Mutex()
+    private val rasterPipeline = CommentRasterPipeline(
+        rasterizer = rasterizer,
+        rasterizeLock = rasterizeMutex,
+        workerDispatcher = workerDispatcher,
+        ioDispatcher = Dispatchers.IO,
+        scope = engineScope,
+        isValid = { generation ->
+            renderingEnabled && !released && generation == activeGeneration.get()
+        },
+        canRasterize = { generation ->
+            renderingEnabled && !released && generation == activeGeneration.get() &&
+                activeCount < effective.maxComments
+        },
+        rasterizeAction = { message, style, emotes ->
+            Trace.beginSection(TRACE_RASTERIZE)
+            try {
+                rasterizer.rasterize(message, style, emotes)
+            } finally {
+                Trace.endSection()
+            }
+        },
+        onReady = { generation, comment ->
+            engineHandler.post { onCommentReady(generation, comment) }
+        },
+        onRecycle = ::recycleTextBitmap,
+        onError = { e -> Log.w(TAG, "Failed to rasterize comment", e) },
+    )
     private var lastLayoutWidth = -1
     private var lastLayoutHeight = -1
 
@@ -207,12 +232,11 @@ class CommentOverlayEngine(
     fun start(messages: Flow<DanmakuMessage>) {
         if (released) return
         cancelSource()
-        val generation = activeGeneration.get()
         sourceJob = engineScope.launch(workerDispatcher) {
             try {
                 messages
                     .buffer(BUFFER_CAPACITY, BufferOverflow.DROP_OLDEST)
-                    .collect { message -> processMessage(message, generation) }
+                    .collect { message -> processMessage(message) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -242,6 +266,8 @@ class CommentOverlayEngine(
     /** 流れているコメントを全部消す (供給元はそのまま)。 */
     fun clear() {
         if (released) return
+        // 待っているエモートの結果や描画中のコメントも、この世代のものは捨てる。
+        activeGeneration.incrementAndGet()
         postOnEngine {
             stopFrameLoop()
             field.clear()
@@ -265,6 +291,8 @@ class CommentOverlayEngine(
         if (renderingEnabled == enabled) return
         renderingEnabled = enabled
         if (!enabled) {
+            // 止めた時点で待っていたエモートの結果も、再開後に流れないよう世代を進める。
+            activeGeneration.incrementAndGet()
             engineHandler.post {
                 if (released) return@post
                 stopFrameLoop()
@@ -336,7 +364,8 @@ class CommentOverlayEngine(
 
     // --- ワーカースレッド ---
 
-    private suspend fun processMessage(message: DanmakuMessage, generation: Long) {
+    private suspend fun processMessage(message: DanmakuMessage) {
+        val generation = activeGeneration.get()
         val settings = currentSettings
         val resolved = effective
         if (!renderingEnabled || released || generation != activeGeneration.get()) return
@@ -349,39 +378,7 @@ class CommentOverlayEngine(
             outlineColorArgb = settings.outlineColor or OPAQUE_ALPHA,
             showEmotes = resolved.showEmotes,
         )
-        val comment: RasterizedComment = try {
-            val emotes = rasterizer.loadEmotes(message, style)
-            if (!renderingEnabled || released || generation != activeGeneration.get()) return
-            rasterizeMutex.withLock {
-                Trace.beginSection(TRACE_RASTERIZE)
-                try {
-                    rasterizer.rasterize(message, style, emotes)
-                } finally {
-                    Trace.endSection()
-                }
-            } ?: return
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to rasterize comment", e)
-            return
-        }
-
-        if (!currentCoroutineContext().isActive ||
-            !renderingEnabled ||
-            released ||
-            generation != activeGeneration.get()
-        ) {
-            recycleTextBitmap(comment)
-            return
-        }
-
-        val posted = engineHandler.post {
-            onCommentReady(generation, comment)
-        }
-        if (!posted) {
-            recycleTextBitmap(comment)
-        }
+        rasterPipeline.process(message, style, generation)
     }
 
     /** コメントを捨てる。文字の被覆率バッファだけをプールへ返し、エモート画像はキャッシュと共有なので触らない。 */

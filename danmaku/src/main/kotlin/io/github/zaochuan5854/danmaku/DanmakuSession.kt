@@ -1,14 +1,22 @@
 package io.github.zaochuan5854.danmaku
 
 import android.graphics.PixelFormat
+import android.net.ConnectivityManager
 import android.util.TypedValue
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import io.github.zaochuan5854.danmaku.engine.CommentOverlayEngine
 import io.github.zaochuan5854.danmaku.render.DefaultCommentRasterizer
+import io.github.zaochuan5854.danmaku.render.EmotePrefetcher
+import io.github.zaochuan5854.danmaku.render.EmoteUrls
 import io.github.zaochuan5854.danmaku.render.gl.GlCommentRenderer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 /**
@@ -22,7 +30,8 @@ import okhttp3.OkHttpClient
  * - 描画は専用スレッドで OpenGL ES 3。描画領域は [surfaceView] の大きさ × 表示範囲 %。
  *   大きさの変化 (回転・全画面切り替えなど) には自分で追従する。
  * - 表示中のコメントが 0 件の間は描画ループを止め、レイヤーも隠す (合成の負荷をなくす)。
- * - すべてのメソッドは **メインスレッド** から呼ぶ。[release] 後の呼び出しは何もしない。
+ * - [prefetchEmotes] 以外のメソッドは **メインスレッド** から呼ぶ。[release] 後の呼び出しは何もしない。
+ *   [prefetchEmotes] は任意のスレッドから呼んでよい。
  */
 class DanmakuSession(
     private val surfaceView: SurfaceView,
@@ -32,17 +41,21 @@ class DanmakuSession(
     private val appContext = surfaceView.context.applicationContext
     private val resources = surfaceView.resources
     private val displayMetrics = resources.displayMetrics
-    private var released = false
+    @Volatile private var released = false
+    @Volatile private var currentSettings: DanmakuSettings = DanmakuSettings().coerced()
 
     /** 画面の短辺 (px)。文字サイズの基準。メインスレッドで更新し、ワーカースレッドが読む。 */
     @Volatile private var displayShortSidePx = 0
     private val windowManager = surfaceView.context.getSystemService(WindowManager::class.java)
+    private val connectivityManager = appContext.getSystemService(ConnectivityManager::class.java)
     private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
         updateDisplayShortSide()
     }
 
     private val renderer: GlCommentRenderer
     private val rasterizer: DefaultCommentRasterizer
+    private val prefetcher: EmotePrefetcher
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val engine: CommentOverlayEngine
 
     init {
@@ -58,14 +71,17 @@ class DanmakuSession(
 
         renderer = GlCommentRenderer(surfaceView)
         rasterizer = DefaultCommentRasterizer(appContext, okHttpClient)
+        prefetcher = rasterizer.createPrefetcher(prefetchScope) { isNetworkUnmetered() }
         engine = CommentOverlayEngine(
             renderer = renderer,
             rasterizer = rasterizer,
-            spToPx = { sp ->
-                TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, displayMetrics)
-            },
+            spToPx = ::spToPx,
             referenceHeightPx = { displayShortSidePx },
         )
+        // ディスクキャッシュが上限を超えていたら、古い順に裏で消す。
+        prefetchScope.launch {
+            rasterizer.trimDiskCache()
+        }
     }
 
     /**
@@ -89,7 +105,8 @@ class DanmakuSession(
      */
     fun updateSettings(settings: DanmakuSettings) {
         if (released) return
-        engine.updateSettings(settings)
+        currentSettings = settings.coerced()
+        engine.updateSettings(currentSettings)
     }
 
     /**
@@ -103,16 +120,29 @@ class DanmakuSession(
 
     /**
      * チャンネルのエモート画像を先読みしてディスクキャッシュに入れる (デコードはしない)。
+     * **任意のスレッドから呼んでよい** (メインスレッドに限らない)。
      *
      * - 従量制でない回線 (Wi-Fi など) のときだけ取得する。従量制の回線では何もしない。
+     *   開始時と各ダウンロードの前に確認し、従量制になったら静かに止まる。
      * - 呼ぶたびに前回の先読みを止め、[emotes] で置き換える (チャンネルの切り替えやエモート一覧の更新)。
      *   空のリストを渡すと止めるだけ。
-     * - 解像度は現在の文字サイズから [io.github.zaochuan5854.danmaku.render.EmoteUrls.selectTarget] で選ぶ。
-     * - キャッシュにあるものは取得しない。同時接続数を絞り、低優先度で取得する。
+     * - 解像度は現在の文字サイズの全画面 (文字の拡大率 1) でのエモートの高さ
+     *   (`spToPx(textSizeSp) * 1.2`) から [EmoteUrls.selectTarget] で選ぶ。
+     * - キャッシュにあるものは取得しない。同時接続数は最大 4 本、低優先度で取得する。
      */
     fun prefetchEmotes(emotes: Collection<DanmakuEmote>) {
         if (released) return
-        // TODO(feature/danmaku-perf-emotes): 実装する。
+        if (emotes.isEmpty() || !isNetworkUnmetered()) {
+            prefetcher.prefetch(emptyList())
+            return
+        }
+        val emoteHeight = spToPx(currentSettings.textSizeSp) * EMOTE_HEIGHT_RATIO
+        val targets = if (emotes.isEmpty()) {
+            emptyList()
+        } else {
+            emotes.mapNotNull { EmoteUrls.selectTarget(it, emoteHeight) }
+        }
+        prefetcher.prefetch(targets)
     }
 
     /** 流れているコメントを全部消す (チャンネルの切り替えなど)。 */
@@ -125,9 +155,21 @@ class DanmakuSession(
     fun release() {
         if (released) return
         released = true
+        prefetcher.cancel()
+        prefetchScope.cancel()
         surfaceView.removeOnLayoutChangeListener(layoutListener)
         engine.release()
         rasterizer.close()
+    }
+
+    private fun spToPx(sp: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, displayMetrics)
+
+    /** 回線が従量制でない (Wi-Fi など) ときだけ true。確認できなければ false。 */
+    private fun isNetworkUnmetered(): Boolean = try {
+        connectivityManager?.isActiveNetworkMetered == false
+    } catch (_: SecurityException) {
+        false
     }
 
     /** 回転や折りたたみ端末の画面切り替えに追従するため、レイアウトのたびに取り直す。 */
@@ -135,5 +177,9 @@ class DanmakuSession(
         val bounds = windowManager?.maximumWindowMetrics?.bounds ?: return
         val shortSide = minOf(bounds.width(), bounds.height())
         if (shortSide > 0) displayShortSidePx = shortSide
+    }
+
+    private companion object {
+        const val EMOTE_HEIGHT_RATIO = 1.2f
     }
 }

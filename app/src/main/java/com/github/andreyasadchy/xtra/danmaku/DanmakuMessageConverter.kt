@@ -114,6 +114,14 @@ object DanmakuMessageConverter {
         return result
     }
 
+    /**
+     * 先読み ([io.github.zaochuan5854.danmaku.DanmakuSession.prefetchEmotes]) 用に、
+     * サードパーティのエモート一覧を [DanmakuEmote] に変換する。位置は使わないので 0。
+     * 画像 URL が無いものと `localData` のものは除く。
+     */
+    fun prefetchEmotes(emotes: Collection<Emote>): List<DanmakuEmote> =
+        emotes.mapNotNull { toDanmakuEmote(it, start = 0, endInclusive = 0) }
+
     private fun convertThirdPartyEmotes(
         text: String,
         personalEmotes: Map<String, Emote>?,
@@ -136,20 +144,8 @@ object DanmakuMessageConverter {
                     result.any { overlaps(start, endInclusive, it) }
                 if (!isOccupied) {
                     val emote = personalEmotes?.get(word) ?: index.thirdParty(word)
-                    if (emote != null && emote.localData == null) {
-                        val url1x = emote.url1x?.takeIf { it.isNotBlank() }
-                        if (url1x != null) {
-                            result.add(
-                                DanmakuEmote(
-                                    start = start,
-                                    endInclusive = endInclusive,
-                                    key = emoteKey(emote),
-                                    url1x = url1x,
-                                    url2x = emote.url2x?.takeIf { it.isNotBlank() },
-                                    url4x = emote.url4x?.takeIf { it.isNotBlank() },
-                                )
-                            )
-                        }
+                    if (emote != null) {
+                        toDanmakuEmote(emote, start, endInclusive)?.let { result.add(it) }
                     }
                 }
             }
@@ -158,6 +154,19 @@ object DanmakuMessageConverter {
             utf16Offset = space + 1
         }
         return result
+    }
+
+    private fun toDanmakuEmote(emote: Emote, start: Int, endInclusive: Int): DanmakuEmote? {
+        if (emote.localData != null) return null
+        val url1x = emote.url1x?.takeIf { it.isNotBlank() } ?: return null
+        return DanmakuEmote(
+            start = start,
+            endInclusive = endInclusive,
+            key = emoteKey(emote),
+            url1x = url1x,
+            url2x = emote.url2x?.takeIf { it.isNotBlank() },
+            url4x = emote.url4x?.takeIf { it.isNotBlank() },
+        )
     }
 
     private fun emoteKey(emote: Emote): String {
