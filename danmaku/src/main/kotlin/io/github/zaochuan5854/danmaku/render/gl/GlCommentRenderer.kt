@@ -1130,7 +1130,7 @@ class GlCommentRenderer(
                             }
                         }
                         if (page == null) {
-                            val created = createCommentAtlasPage()
+                            val created = traced(TRACE_NEW_PAGE) { createCommentAtlasPage() }
                             val allocated = created.allocator!!.allocate(tile.width, coverage.height)
                             if (allocated != null) {
                                 page = created
@@ -1140,7 +1140,7 @@ class GlCommentRenderer(
                             }
                         }
                         if (page == null || region == null) continue
-                        uploadTextTile(page, region, coverage, tile.x, tile.width)
+                        traced(TRACE_TEXT_TILE) { uploadTextTile(page, region, coverage, tile.x, tile.width) }
                         instanceScratch[InstanceList.OFFSET_DX] = tile.x.toFloat()
                         instanceScratch[InstanceList.OFFSET_DY] = 0f
                         instanceScratch[InstanceList.OFFSET_WIDTH] = tile.width.toFloat()
@@ -1192,13 +1192,13 @@ class GlCommentRenderer(
         val pageIndex = cell / state.cellsPerPage
 
         while (emotePages.size <= pageIndex) {
-            val textureId = createEmptyPageTexture(pageSize, DrawPage.Kind.EMOTE)
+            val textureId = traced(TRACE_NEW_PAGE) { createEmptyPageTexture(pageSize, DrawPage.Kind.EMOTE) }
             val page = createDrawPage(DrawPage.Kind.EMOTE, textureId, null)
             emotePages.add(page)
         }
         val page = emotePages[pageIndex]
         if (result.isNew) {
-            uploadEmoteCell(page, cell, placement, state)
+            traced(TRACE_EMOTE_CELL) { uploadEmoteCell(page, cell, placement, state) }
         }
 
         fillCommonInstanceFields(motion)
@@ -1812,6 +1812,19 @@ class GlCommentRenderer(
 
         /** Perfetto / systrace の区間名。コメント 1 件の登録 (テクスチャ・インスタンスの転送)。 */
         const val TRACE_UPLOAD = "Danmaku#upload"
+        const val TRACE_TEXT_TILE = "Danmaku#textTile"
+        const val TRACE_EMOTE_CELL = "Danmaku#emoteCell"
+        const val TRACE_NEW_PAGE = "Danmaku#newPage"
+
+        /** [block] を Perfetto / systrace の区間 [section] で囲む (計測していないときはほぼ無コスト)。 */
+        private inline fun <T> traced(section: String, block: () -> T): T {
+            Trace.beginSection(section)
+            try {
+                return block()
+            } finally {
+                Trace.endSection()
+            }
+        }
         const val DESTROY_TIMEOUT_MS = 1000L
         const val NO_PRESENTATION_TIME = Long.MIN_VALUE
         const val NANOS_PER_SECOND: Double = 1_000_000_000.0
